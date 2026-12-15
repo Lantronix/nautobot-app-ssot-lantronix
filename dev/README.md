@@ -1,6 +1,6 @@
 # Development stack
 
-Nautobot 3.2.8 with nautobot-ssot 4.8.0 and this app mounted from the repo (read-only, on `PYTHONPATH`).
+Nautobot 3.3.0 with nautobot-ssot 4.8.0 and this app mounted from the repo (read-only, on `PYTHONPATH`).
 
 1. Create `dev/.env` (never committed) with `NAUTOBOT_SECRET_KEY`, `NAUTOBOT_DB_PASSWORD`,
    `NAUTOBOT_SUPERUSER_PASSWORD`, `NAUTOBOT_SUPERUSER_API_TOKEN` (40 hex characters), `PERCEPXION_URL`, `PERCEPXION_USERNAME`, `PERCEPXION_PASSWORD`

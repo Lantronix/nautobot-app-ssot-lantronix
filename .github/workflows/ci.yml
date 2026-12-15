@@ -43,8 +43,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Oldest and newest Nautobot release the app supports (min_version/max_version in __init__.py).
-        nautobot: ["3.1.8", "3.2.9"]
+        # Every Nautobot minor release the app supports (min_version/max_version in __init__.py).
+        nautobot: ["3.1.8", "3.2.9", "3.3.0"]
     services:
       redis:
         image: redis:7

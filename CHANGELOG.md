@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
+### Changed
+- Dependency updates (Dependabot): networktocode/nautobot 3.3.0-py3.12 (docker) (#42), networktocode/nautobot 3.3.0-py3.12 (dev) (#41), actions/setup-node 7.2.0 (the) (#40).
+
 ## [0.8.0] - 2026-11-24
 
 ### Added
@@ -114,7 +119,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. Nautobot SSoT integration that syncs Lantronix console servers, console ports and attached devices from Percepxion, with ServiceNow console paths and Golden Config backups and compliance for SLC devices.
 
-[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.6.0...v0.6.1

@@ -1,11 +1,11 @@
-# Development Nautobot 3.2 + SSoT stack for nautobot-app-ssot-lantronix.
+# Development Nautobot 3.3 + SSoT stack for nautobot-app-ssot-lantronix.
 # Run from the repo root: docker compose -p nautobot-lantronix-dev -f dev/docker-compose.yml up -d
 # Secrets come from dev/.env (untracked): NAUTOBOT_SECRET_KEY, NAUTOBOT_DB_PASSWORD,
 # NAUTOBOT_SUPERUSER_PASSWORD, NAUTOBOT_SUPERUSER_API_TOKEN, PERCEPXION_URL, PERCEPXION_USERNAME, PERCEPXION_PASSWORD,
 # PERCEPXION_ORG_ID.
 x-nautobot: &nautobot
   build: { context: ., dockerfile: Dockerfile }
-  image: nautobot-lantronix-dev:3.2.8
+  image: nautobot-lantronix-dev:3.3.0
   env_file: .env
   environment: &env
     NAUTOBOT_DB_HOST: db

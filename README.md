@@ -196,7 +196,7 @@ When drift opens or resolves, the run adds a note to the SLC naming the port, bo
 **Percepxion to Nautobot** reads every console server. Two jobs keep Nautobot current between its runs by syncing only the units that changed, usually within seconds of the change:
 
 - **Percepxion focused sync** runs the same sync for just the requested console servers, so every other device, port and cable is left alone. Requests that arrive while one waits to start join it, so a burst of changes across a few units becomes one run. If another Percepxion sync is running, it waits for that one and runs after it. Events and the change watch start it; run on its own with nothing waiting, it does nothing. Enable it under **Jobs > Jobs**.
-- **Percepxion change watch** reads each linked console server's port state and requests a focused sync for the ones whose ports changed since its last check. Enable it and schedule it with a custom crontab such as `*/5 * * * *`. It needs no inbound connection, at the cost of one port-state read per unit per check. With events flowing, schedule it rarely or not at all.
+- **Percepxion change watch** reads each linked console server's port state and requests a focused sync for the ones whose ports changed since its last check. Enable it and schedule it with a custom crontab such as `*/5 * * * *`. It needs no inbound connection and makes one Percepxion port search and one device search per check, a few requests for any fleet size. It also feeds the [metrics](#metrics). With events flowing, schedule it rarely or not at all.
 
 **Events.** With `webhook_secrets` and `sync_user` set and the focused sync job enabled, the app takes signed Percepxion events at:
 
@@ -207,6 +207,31 @@ POST /api/plugins/ssot-lantronix/events/
 Events use webhook-payload v1: an HMAC-SHA256 signature over `<timestamp>.<body>`, sent in the `X-Percepxion-Timestamp` and `X-Percepxion-Signature: v1=<hex>` headers. The URL needs no Nautobot token, because the signature is the authentication. A port attach, port state or device status event for `PERCEPXION_ORG_ID` requests a focused sync of that console server and answers 202. Other event types and repeated event IDs answer 204. A bad signature, or a timestamp more than 5 minutes off, answers 401. A malformed body, or another organization's event, answers 400. Until events are fully set up, the URL answers 404, and the worker log's `nautobot_ssot_lantronix.events` line says what's missing. Nothing from the event body is logged or stored beyond the device ID. Nautobot has to be reachable from whatever sends the events.
 
 Focused syncs run as `sync_user`, or as the user who scheduled the change watch. They write through the same SSoT job, so the change log and the job results show each one.
+
+## Metrics
+
+The app adds Prometheus metrics for your console servers to Nautobot's own `/metrics/` URL, built from what the **Percepxion change watch** last read, so schedule the change watch to keep them current. A scrape never calls Percepxion. Nautobot serves `/metrics/` without a login unless `METRICS_AUTHENTICATED` is on in `nautobot_config.py`; turn it on and scrape with a token when the URL is reachable from outside your monitoring network.
+
+Each change watch run adds one Percepxion device search to its port search, for the health values. `percepxion_exporter_up` turns 0 once the last read is older than `metrics_stale_minutes` (15 by default; set it to three times your watch schedule), or nothing has been read yet.
+
+| Metric | Labels | Value |
+|---|---|---|
+| `percepxion_exporter_up` | | 1 while the change watch has read Percepxion recently |
+| `percepxion_exporter_last_success_timestamp_seconds` | | Time of the last successful read |
+| `percepxion_exporter_errors_total` | `stage` | Failed reads: `login`, `port_search`, `device_search` |
+| `percepxion_device_info` | `device_id`, `device`, `model`, `product_family`, `dev_type`, `serial` | 1 per console server |
+| `percepxion_device_up` | `device_id`, `device` | 1 when Percepxion reports it Connected |
+| `percepxion_device_status` | `device_id`, `device`, `status` | 1 for the current Percepxion status |
+| `percepxion_device_firmware_info`, `percepxion_device_firmware_on_target` | `model`, `version`, and `target` | Running firmware; on target when `firmware_targets` names one for the model or product family |
+| `percepxion_device_last_contact_timestamp_seconds`, `percepxion_device_temperature_celsius`, `percepxion_device_power_supply_ok` | `supply` for the last | Health from Percepxion's device record |
+| `percepxion_port_state` | `device_id`, `device`, `port`, `state` | 1 for the port's discovery state, 0 for the others |
+| `percepxion_port_attached` | `device_id`, `device`, `port` | 1 unless the port is Disconnected |
+| `percepxion_managed_device_info` | plus `hostname`, `make`, `os`, `os_version`, `model` | 1 per attached device |
+| `lantronix_cable_drift` | `device_id`, `device`, `port`, `kind` | 1 per open cable drift |
+
+The names and labels are a stable contract, so dashboards and alert rules built on them keep working across releases. Port sessions and managed-device uptime, CPU, memory and onboarded time need per-unit telemetry reads, which the watch doesn't make, so they aren't served.
+
+In the app settings, `firmware_targets` reports firmware drift: `{"SLC9016": "9.8.0.0R19", "SLC": "9.8.0.0R19"}`, keyed by model or product family. Nautobot's `METRICS_DISABLED_APPS` turns the app's metrics off.
 
 ## Open console
 

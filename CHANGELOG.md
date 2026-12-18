@@ -6,6 +6,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ### Added
 
+- **Metrics** on Nautobot's `/metrics/` URL: Prometheus metrics for your console servers and ports (state, attached device, health, firmware) and open cable drift, served from what the change watch last read, with stable metric names for dashboards and alert rules. The change watch now also makes one device search per check. New optional settings `firmware_targets` and `metrics_stale_minutes`.
 - **Cable drift**: every run records, on each SLC console server port, where Nautobot's console cable and the SLC's report disagree (cabled but Disconnected, device reported but no cable, cabled to a different device), in four new port custom fields (`lx_drift` and its recorded, reported and since fields), with a note on the SLC when drift opens or resolves and how long it lasted. Works with cable management on or off.
 
 ### Changed

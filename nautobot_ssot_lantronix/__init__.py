@@ -32,6 +32,10 @@ class LantronixSSoTConfig(NautobotAppConfig):
         "adoption_locations": [],
         # Optional ServiceNow console paths: "attached_device" or "console_server".
         "servicenow_console_link_parent": "attached_device",
+        # Metrics: firmware each model or product family should run, and how old the change
+        # watch's last read may get before percepxion_exporter_up reports 0.
+        "firmware_targets": {},
+        "metrics_stale_minutes": 15,
     }
 
 

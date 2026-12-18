@@ -172,7 +172,7 @@ class FocusedSyncTests(TransactionTestCase):
         self.assertEqual(req.call_args.kwargs["delay"], REQUEUE_DELAY)
 
 
-class ChangeWatchTests(TransactionTestCase):
+class _WatchWorld(TransactionTestCase):
     databases = ("default", "job_logs")
 
     def setUp(self):
@@ -192,6 +192,8 @@ class ChangeWatchTests(TransactionTestCase):
         self.assertEqual(result.status, JobResultStatusChoices.STATUS_SUCCESS, result.traceback)
         return result, req
 
+
+class ChangeWatchTests(_WatchWorld):
     def test_first_check_is_a_baseline_then_a_change_requests_that_unit(self):
         result, req = self.watch(watched())
         req.assert_not_called()
@@ -237,6 +239,62 @@ class ChangeWatchTests(TransactionTestCase):
         result, req = self.watch(watched(b_state="Disconnected"))
         req.assert_not_called()
         self.assertEqual(result.result["watched"], 1)
+
+
+class WatchMetricsTests(_WatchWorld):
+    """The snapshot the change watch stores and the metrics Nautobot serves from it."""
+
+    def families(self):
+        from ..metrics import metric_lantronix
+
+        return {f.name: f for f in metric_lantronix()}
+
+    def value(self, family, **labels):
+        for sample in self.families()[family].samples:
+            if all(sample.labels.get(k) == v for k, v in labels.items()):
+                return sample.value
+        return None
+
+    def test_watch_snapshot_is_served_without_calling_percepxion(self):
+        client = watched(b_state="Disconnected")
+        self.watch(client)
+        logins = client.logins
+        self.assertEqual(self.value("percepxion_exporter_up"), 1)
+        self.assertEqual(self.value("percepxion_port_attached", device_id=A, port="1"), 1)
+        self.assertEqual(self.value("percepxion_port_attached", device_id=B, port="1"), 0)
+        self.assertEqual(
+            self.value("percepxion_port_state", device_id=A, port="1", state="Managed"), 1
+        )
+        self.assertEqual(client.logins, logins)
+
+    def test_no_snapshot_reports_down(self):
+        self.assertEqual(self.value("percepxion_exporter_up"), 0)
+
+    def test_failed_watch_counts_an_error_and_keeps_the_last_read(self):
+        self.watch(watched())
+        failing = watched()
+        failing.search_error = PercepxionUnavailable("POST /v3/port/search returned HTTP 500")
+        with (
+            mock.patch(f"{MODULE}.app_settings.load", return_value=cfg(RULES)),
+            mock.patch(f"{MODULE}.PercepxionClient", return_value=failing),
+        ):
+            create_job_result_and_run_job(MODULE, "PercepxionChangeWatch")
+        self.assertEqual(self.value("percepxion_exporter_errors", stage="port_search"), 1)
+        self.assertIsNotNone(self.value("percepxion_device_up", device_id=A))
+
+    def test_open_drift_is_a_metric(self):
+        from nautobot.dcim.models import ConsoleServerPort
+
+        self.watch(watched())
+        csp = ConsoleServerPort.objects.get(device__name="SLC-A", name="Port-01")
+        csp._custom_field_data["lx_drift"] = "disconnected"
+        csp.save()
+        self.assertEqual(
+            self.value("lantronix_cable_drift", device_id=A, port="1", kind="disconnected"), 1
+        )
+        csp._custom_field_data["lx_drift"] = None
+        csp.save()
+        self.assertIsNone(self.value("lantronix_cable_drift", device_id=A))
 
 
 class RequestSyncTests(TestCase):

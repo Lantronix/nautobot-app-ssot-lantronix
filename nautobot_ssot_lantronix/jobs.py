@@ -4,6 +4,7 @@ keep it current between full syncs, and the console coverage gate job."""
 from __future__ import annotations
 
 import logging
+import time
 
 from diffsync.enum import DiffSyncFlags
 from django.conf import settings
@@ -19,6 +20,7 @@ from .constants import CF_DEVICE_ID, MANUFACTURER
 from .coverage.job import ConsoleCoverageGate
 from .diffsync.nautobot import NautobotAdapter
 from .diffsync.percepxion import PercepxionAdapter
+from .percepxion import metrics
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
 from .percepxion.sync_requests import SyncRequests
 from .percepxion.watch import changed, fingerprint, from_port_search
@@ -37,6 +39,12 @@ WATCH_CACHE_TTL = 24 * 60 * 60
 # Port-search fingerprints (watch2) differ from the telemetry ones before them; a new key makes
 # the first run after an upgrade a baseline, not a sync of every console server.
 WATCH_KEY = "nautobot_ssot_lantronix:watch2"
+METRICS_KEY = "nautobot_ssot_lantronix:metrics"
+METRICS_CACHE_TTL = 7 * 24 * 60 * 60
+
+
+def _metrics_error(stage: str) -> None:
+    cache.set(METRICS_KEY, metrics.with_error(cache.get(METRICS_KEY), stage), METRICS_CACHE_TTL)
 
 
 def _cable_choices():
@@ -235,18 +243,34 @@ class PercepxionChangeWatch(Job):
         client = PercepxionClient(
             cfg.url, cfg.username, cfg.password, verify=cfg.verify, ca_bundle=cfg.ca_bundle
         )
+        started = time.time()
+        stage = "login"
         try:
             client.login()
             # One port search covers every linked console server: a few requests per watch,
-            # not one per server.
-            states = from_port_search(client.iter_ports(), linked, org)
-            current = {device_id: fingerprint(ports) for device_id, ports in states.items()}
+            # not one per server. One device search adds their health, for the metrics.
+            stage = "port_search"
+            ports = list(client.iter_ports())
+            stage = "device_search"
+            devices = list(client.iter_devices())
+            states = from_port_search(ports, linked, org)
+            current = {device_id: fingerprint(st) for device_id, st in states.items()}
         except AuthError:
+            _metrics_error("login")
             raise RuntimeError("Percepxion rejected the login for the configured account") from None
         except (PercepxionUnavailable, PartialData) as exc:
+            _metrics_error(stage)
             raise RuntimeError(f"Percepxion read failed: {exc}") from None
         finally:
             client.logout()
+        now = time.time()
+        cache.set(
+            METRICS_KEY,
+            metrics.snapshot(
+                devices, ports, linked, org, now, now - started, previous=cache.get(METRICS_KEY)
+            ),
+            METRICS_CACHE_TTL,
+        )
         unread = len(linked - set(current))  # not in port search: they keep their fingerprints
         previous = cache.get(WATCH_KEY) or {}
         moved = changed(previous, current)

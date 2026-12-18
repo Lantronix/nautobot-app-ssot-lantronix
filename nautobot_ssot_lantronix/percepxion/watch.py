@@ -1,4 +1,4 @@
-# Shared code: this file is the same in nautobot-app-ssot-lantronix and nautobot-app-ssot-lantronix.
+# Shared code: this file is the same in netbox-lantronix and nautobot-app-ssot-lantronix.
 # scripts/check_shared.py fails CI when the copies differ, so change both.
 """Change watch: which console servers' ports changed since the last look.
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Collection, Iterable
 
-from .records import PxPort
+from .records import PxPort, steady_state
 from .telemetry import PxPortState
 
 FIELDS = ("state", "attached", "make", "os", "os_version", "model", "serial", "hostname")
@@ -47,7 +47,7 @@ def from_port_search(
             f = p.facts
             state = PxPortState(
                 number=p.number,
-                state=p.state,
+                state=steady_state(p.state),
                 attached=True,
                 make=f.get("make", ""),
                 os=f.get("os", ""),

@@ -1,4 +1,4 @@
-# Shared code: this file is the same in netbox-lantronix and nautobot-app-ssot-lantronix.
+# Shared code: this file is the same in nautobot-app-ssot-lantronix and nautobot-app-ssot-lantronix.
 # scripts/check_shared.py fails CI when the copies differ, so change both.
 """Telemetry view parsing and merge into port-search records (scrubbed sandbox fixture)."""
 
@@ -65,7 +65,7 @@ def test_disconnected_port_is_not_attached_despite_managed_record():
 
 def test_identifying_port_has_state_only():
     s = states()[3]
-    assert (s.state, s.attached, s.model) == ("Identifying", False, "")
+    assert (s.state, s.attached, s.model) == ("Unidentified", False, "")
 
 
 def test_config_text_never_leaves_the_parser():

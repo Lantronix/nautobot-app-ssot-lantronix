@@ -61,13 +61,23 @@ class FakeClient:
             return {n: 3000 + n for n in range(1, 17)}
         return self.ssh.get(pxid, {})
 
-    def latest_sysconfig_jobs(self, tenant_id=None):
+    def sysconfig_jobs(self, tenant_id=None):
         self.tenant_ids.append(("jobs", tenant_id))
-        return {pxid: ("job-1", "t") for pxid in self.sysconfig}
+        return {pxid: [("job-1", "t", True)] for pxid in self.sysconfig}
 
     def cli_output(self, job, pxid, tenant_id=None):
         self.tenant_ids.append(("cli", tenant_id))
-        return self.sysconfig.get(pxid)
+        return (self.answers if job == "asked" else self.sysconfig).get(pxid)
+
+    answers = {}  # pxid -> show sysconfig output a unit returns when asked
+    asked = ()
+
+    def request_sysconfig(self, pxids, tenant_id=None):
+        self.asked = [*self.asked, *pxids]
+        return "asked"
+
+    def cli_output_count(self, job, pxids, tenant_id=None):
+        return sum(1 for p in pxids if p in self.answers)
 
 
 class Job:

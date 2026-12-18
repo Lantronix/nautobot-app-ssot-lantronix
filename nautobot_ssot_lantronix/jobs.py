@@ -103,7 +103,7 @@ class PercepxionDataSource(DataSource):
         data_target = "Nautobot"
         description = (
             "Sync Lantronix SLC and EMG console servers, console port names and attached devices "
-            "from Percepxion. Read-only toward Percepxion."
+            "from Percepxion. Changes nothing in Percepxion or on the console servers."
         )
         has_sensitive_variables = False
         # Nautobot's defaults (300 s soft, 600 s hard) are too short for a few hundred

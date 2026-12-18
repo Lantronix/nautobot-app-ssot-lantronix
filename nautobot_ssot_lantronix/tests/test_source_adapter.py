@@ -37,7 +37,7 @@ def test_ambiguous_model_skipped_and_logged(caplog):
     with caplog.at_level(logging.WARNING):
         a = load(FakeClient([device()], []))
     assert a.get_all(LantronixDevice) == []
-    assert "ambiguous model" in caplog.text and "show sysconfig" in caplog.text
+    assert "ambiguous model" in caplog.text and "add a model rule" in caplog.text
 
 
 def test_model_in_the_job_log_cannot_carry_markdown(caplog):
@@ -58,7 +58,42 @@ def test_sysconfig_resolves_exact_type():
     assert client.tenant_ids == [("jobs", ORG), ("cli", ORG)]
 
 
-@pytest.mark.parametrize("failing", ["latest_sysconfig_jobs", "cli_output"])
+def connected(**kwargs):
+    from dataclasses import replace
+
+    return replace(device(**kwargs), status="Connected")
+
+
+def test_an_ambiguous_unit_is_asked_for_its_model_in_the_same_run():
+    client = FakeClient([connected(model="SLC9032", usb=16)], [])
+    client.answers = {"dev-0001": SYSCONFIG}
+    dev = load(client).get(LantronixDevice, {"percepxion_device_id": "dev-0001"})
+    assert client.asked == ["dev-0001"]
+    assert dev.device_type_slug == "lantronix-slc9016-16u-16e"
+
+
+def test_settled_units_are_not_asked():
+    client = FakeClient([connected()], [])
+    load(client, RULES)
+    assert list(client.asked) == []
+
+
+def test_a_dry_run_a_focused_sync_and_the_setting_ask_nothing():
+    from dataclasses import replace
+
+    for job, config, focus in (
+        (type("Dry", (Job,), {"dryrun": True})(), cfg(), None),
+        (Job(), cfg(), {"dev-0001"}),
+        (Job(), replace(cfg(), identify_models=False), None),
+    ):
+        client = FakeClient([connected()], [])
+        client.answers = {"dev-0001": SYSCONFIG}
+        adapter = PercepxionAdapter(job=job, config=config, client=client, focus=focus)
+        adapter.load()
+        assert list(client.asked) == []
+
+
+@pytest.mark.parametrize("failing", ["sysconfig_jobs", "cli_output"])
 def test_unreadable_sysconfig_falls_back_to_the_model_rule(failing, caplog):
     from nautobot_ssot_lantronix.percepxion.client import PercepxionUnavailable
 
@@ -152,7 +187,7 @@ def test_leftover_port_shows_nothing_attached_despite_port_search_facts():
 
 def test_identifying_port_has_state_only():
     p = get_port(fixture_slc(), 3)
-    assert (p.state, p.attached, p.attached_model) == ("Identifying", False, "")
+    assert (p.state, p.attached, p.attached_model) == ("Unidentified", False, "")
 
 
 def test_ports_are_children_of_their_device():

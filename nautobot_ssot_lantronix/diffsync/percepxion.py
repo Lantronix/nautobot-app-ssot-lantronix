@@ -2,8 +2,9 @@
 
 Framework-free apart from diffsync, so it runs under plain pytest with a fake client. Device
 type resolution follows the NetBox plugin: EMG model mapping, a unique port-count match, stored
-`show sysconfig` output, then a configured model rule. Anything unresolved is logged and left
-out of the diff.
+`show sysconfig` output, then a configured model rule. A unit none of these settles is asked for
+its `show sysconfig` output through Percepxion. Anything still unresolved is logged and left out
+of the diff.
 """
 
 from __future__ import annotations
@@ -15,15 +16,9 @@ from diffsync import Adapter
 from diffsync.exceptions import ObjectAlreadyExists, ObjectNotFound
 
 from ..constants import DESCRIPTION_MAX, FACT_MAX, LABEL_MAX, SSH_PORT_OFF
-from ..percepxion.client import PartialData, PercepxionUnavailable
-from ..percepxion.resolver import (
-    emg_sku,
-    is_default_port_name,
-    parse_sysconfig,
-    resolve_sku,
-    sku_from_sysconfig,
-    slug_for,
-)
+from ..percepxion.client import PercepxionUnavailable
+from ..percepxion.identify import SysconfigReader
+from ..percepxion.resolver import emg_sku, is_default_port_name, resolve_sku, slug_for
 from ..sanitize import clean_text, safe_id, safe_ip, safe_name, safe_serial
 from .models import LantronixConsolePort, LantronixDevice
 
@@ -57,28 +52,16 @@ class PercepxionAdapter(Adapter):
         # Percepxion device IDs for a focused sync: only these units are loaded, so with
         # SKIP_UNMATCHED_DST every other device, port and cable in Nautobot is left alone.
         self.focus = None if focus is None else frozenset(focus)
-        self._sysconfig_jobs = None
+        # Focused syncs stay quick and a dry run starts nothing: only a full sync asks units for
+        # their model and waits for the answer.
+        self._sysconfig = SysconfigReader(
+            client,
+            config.organization_id,
+            job.logger,
+            ask=config.identify_models and focus is None and not getattr(job, "dryrun", False),
+        )
 
     # -- device type ---------------------------------------------------------------------------
-
-    def _sysconfig_slug(self, pxid: str) -> str | None:
-        # A project_admin session gets HTTP 400 on job and telemetry searches without
-        # tenant_id; tenant_user sessions accept it too.
-        org = self.config.organization_id
-        try:
-            if self._sysconfig_jobs is None:
-                self._sysconfig_jobs = self.client.latest_sysconfig_jobs(org)
-            job = self._sysconfig_jobs.get(pxid)
-            if not job:
-                return None
-            return sku_from_sysconfig(parse_sysconfig(self.client.cli_output(job[0], pxid, org)))
-        except (PercepxionUnavailable, PartialData) as exc:
-            # One unreadable `show sysconfig` result must not stop the whole sync: fall back
-            # to the model rules. A failed job search isn't retried for every device.
-            if self._sysconfig_jobs is None:
-                self._sysconfig_jobs = {}
-            self.job.logger.warning(f"Stored show sysconfig output unavailable for {pxid}: {exc}")
-            return None
 
     def resolve_type(self, dev) -> tuple[str | None, list[str]]:
         emg = emg_sku(dev.model)
@@ -88,13 +71,22 @@ class PercepxionAdapter(Adapter):
         if len(candidates) == 1:
             return candidates[0], candidates
         if candidates:
-            slug = self._sysconfig_slug(dev.device_id)
+            slug = self._sysconfig(dev.device_id)
             if slug:
                 return slug, candidates
             rule = self.config.model_rules.get((dev.model.upper(), dev.rj45_ports, dev.usb_ports))
             if rule:
                 return rule, candidates
         return None, candidates
+
+    def _resolve_types(self, devices) -> dict[str, tuple[str | None, list[str]]]:
+        """Device ID -> ``resolve_type`` for each device. Units whose model fits several types
+        are asked for the exact one, together, and then resolved again."""
+        types = {dev.device_id: self.resolve_type(dev) for dev in devices}
+        unsettled = [d for d in devices if not types[d.device_id][0] and types[d.device_id][1]]
+        if unsettled and self._sysconfig.ask(unsettled):
+            types.update({d.device_id: self.resolve_type(d) for d in unsettled})
+        return types
 
     # -- load ----------------------------------------------------------------------------------
 
@@ -122,19 +114,25 @@ class PercepxionAdapter(Adapter):
             log.info(f"Skipped {outside} device(s) outside the configured organization")
         counts = Counter(name for _, name, _, _ in devices)
         loaded: dict[str, object] = {}
+        types = self._resolve_types(
+            [
+                dev
+                for dev, name, pxid, _ in devices
+                if counts[name] == 1 and (self.focus is None or pxid in self.focus)
+            ]
+        )
         for dev, name, pxid, serial in devices:
             if self.focus is not None and pxid not in self.focus:
                 continue
             if counts[name] > 1:
                 log.warning(f"Skipped {name}: more than one Percepxion device has this name")
                 continue
-            slug, candidates = self.resolve_type(dev)
+            slug, candidates = types[dev.device_id]
             if not slug:
                 if candidates:
                     log.warning(
                         f"Skipped {name}: ambiguous model {_model_text(dev.model)} (could be "
-                        f"{', '.join(candidates)}). Run `show sysconfig` on it from Percepxion, "
-                        "or add a model rule."
+                        f"{', '.join(candidates)}). {self._sysconfig.hint(dev)}"
                     )
                 else:
                     log.warning(

@@ -123,6 +123,7 @@ PLUGINS_CONFIG = {
         "ssh_base_port": 3000,             # used only for units whose port settings aren't read
         # "read_port_config": False,       # don't read each port's SSH port (see Open console)
         "model_rules": {},                 # see Device models
+        # "identify_models": False,        # don't run show sysconfig (see Device models)
         # "adoption_locations": ["Main Site"],  # where existing devices may be adopted
         # "manage_cables": True,           # console cables follow the SLC (see Console cables)
         # "webhook_secrets": [...],        # or PERCEPXION_WEBHOOK_SECRETS (see Syncing on change)
@@ -141,13 +142,17 @@ Each run logs in to Percepxion, reads, then revokes its refresh token and closes
 
 ### Device models
 
-Percepxion reports an SLC 9000's model as its total number of serial ports and doesn't report the Ethernet switch module or the power supply type, so several SLC 9000 SKUs look the same in Percepxion. The job picks the device type from `show sysconfig` output stored in Percepxion (if anyone has run `show sysconfig` on the unit through Percepxion, in the console editor or a CLI job), then from `model_rules`, then from a single device type that matches the port counts. A rule maps `MODEL|RJ45|USB` to a device type, for fleets that buy one variant:
+Percepxion reports an SLC 9000's model as its total number of serial ports and doesn't report the Ethernet switch module or the power supply type, so several SLC 9000 SKUs look the same in Percepxion. The job picks the device type from `show sysconfig` output stored in Percepxion, which names the exact model and power supply type, then from `model_rules`, then from a single device type that matches the port counts.
+
+When none of these settles an SLC 9000, a full sync has Percepxion run `show sysconfig` on it, waits up to 90 seconds and creates the device in the same run. An answer that comes later is used by the next sync. `show sysconfig` is a read-only command and the only one the app can start. It goes only to units that are Connected and not settled another way, at most once a day each, as one Percepxion job for all of them; a dry run or a focused sync never sends it. The **tenant_user** role is enough. To turn it off, set `"identify_models": False` (`PERCEPXION_IDENTIFY_MODELS=false`).
+
+A rule maps `MODEL|RJ45|USB` to a device type, for fleets that buy one variant:
 
 ```python
 "model_rules": {"SLC9016|16|0": "lantronix-slc9016-16e"}
 ```
 
-A device the job can't resolve isn't created; the job log names it and the candidate types. EMG units resolve from Percepxion data alone.
+A device the job can't resolve isn't created; the job log names it, what it's waiting for and the candidate types. EMG units resolve from Percepxion data alone.
 
 ### What the job changes in Nautobot
 

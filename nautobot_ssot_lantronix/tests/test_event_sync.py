@@ -297,6 +297,75 @@ class WatchMetricsTests(_WatchWorld):
         self.assertIsNone(self.value("lantronix_cable_drift", device_id=A))
 
 
+class ChatSyncTests(_WatchWorld):
+    """Chat posts from real job runs. No network: the sender is patched."""
+
+    def setUp(self):
+        super().setUp()
+        from ..percepxion.chat import Target
+
+        self.posts = []
+        for patcher in (
+            mock.patch(
+                f"{MODULE}.chat_targets",
+                return_value=[Target("slack", "https://hooks.example.com/services/x")],
+            ),
+            mock.patch(
+                "nautobot_ssot_lantronix.percepxion.chat.requests_sender",
+                side_effect=lambda url, body: self.posts.append(body) or 200,
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def titles(self):
+        return [p["blocks"][0]["text"]["text"] for p in self.posts]
+
+    def sync(self, states, dryrun=False):
+        result = run("PercepxionDataSource", TwoUnits(states=states), dryrun=dryrun)
+        self.assertEqual(result.status, JobResultStatusChoices.STATUS_SUCCESS, result.traceback)
+
+    def test_detach_posts_once_and_no_change_posts_nothing(self):
+        self.sync({A: {1: state(1)}, B: {1: state(1)}})
+        self.assertEqual(self.posts, [])
+        self.sync({A: {1: state(1, attached=False)}, B: {1: state(1)}})
+        self.assertEqual(self.titles(), ["Device removed from port 1"])
+        self.assertIn("via Nautobot", self.posts[0]["blocks"][2]["elements"][0]["text"])
+
+    def test_a_dry_run_posts_nothing(self):
+        self.sync({A: {1: state(1, attached=False)}, B: {1: state(1)}}, dryrun=True)
+        self.assertEqual(self.posts, [])
+
+
+class ChatTargetsTests(TestCase):
+    def test_webhook_url_from_a_nautobot_secret(self):
+        from nautobot.extras.models import Secret
+
+        from ..jobs import chat_targets
+
+        Secret.objects.create(
+            name="Chat hook", provider="environment-variable", parameters={"variable": "LX_HOOK"}
+        )
+        hooks = [{"format": "teams", "secret": "Chat hook"}]
+        conf = {"nautobot_ssot_lantronix": {"chat_webhooks": hooks}}
+        with (
+            mock.patch.dict("os.environ", {"LX_HOOK": "https://hooks.example.com/abc"}),
+            mock.patch.object(settings, "PLUGINS_CONFIG", conf),
+        ):
+            (target,) = chat_targets()
+        self.assertEqual((target.format, target.url), ("teams", "https://hooks.example.com/abc"))
+
+    def test_a_missing_secret_turns_chat_off_without_naming_a_url(self):
+        from ..jobs import chat_targets
+
+        logger = mock.Mock()
+        hooks = [{"format": "slack", "secret": "nope"}]
+        conf = {"nautobot_ssot_lantronix": {"chat_webhooks": hooks}}
+        with mock.patch.object(settings, "PLUGINS_CONFIG", conf):
+            self.assertEqual(chat_targets(logger), [])
+        self.assertIn("no Secret by that name", logger.error.call_args.args[0])
+
+
 class RequestSyncTests(TestCase):
     def setUp(self):
         cache.clear()

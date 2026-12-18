@@ -32,6 +32,7 @@ from .percepxion.cabling import (
     Target,
     plan_cables,
 )
+from .percepxion.chat import drift_event, port_number, short_duration
 
 TAG = "lantronix-discovered"
 TAG_DESCRIPTION = "Console cable created from what a Lantronix SLC reports on the port"
@@ -281,21 +282,6 @@ def _write(plan: CablePlan, snap: Snapshot, user) -> None:
 _DRIFT_KEYS = tuple(DRIFT_CF_LABELS)
 
 
-def short_duration(delta) -> str:
-    """'3d 4h', '2h 5m', '7m', '40s'."""
-    seconds = max(int(delta.total_seconds()), 0)
-    days, rest = divmod(seconds, 86400)
-    hours, rest = divmod(rest, 3600)
-    minutes, seconds = divmod(rest, 60)
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    if minutes:
-        return f"{minutes}m"
-    return f"{seconds}s"
-
-
 def _recorded(port_pk, snap: Snapshot) -> str:
     far = snap.cables.get(port_pk)
     if far is None:
@@ -314,7 +300,7 @@ def _lasted(since: str, now) -> str:
         return "an unknown time"
 
 
-def record_drift(source, logger, dryrun: bool, user=None, now=None) -> dict:
+def record_drift(source, logger, dryrun: bool, user=None, now=None, events=None) -> dict:
     """Set, update and clear each observed port's drift custom fields, with a note on the SLC
     for every drift opened or resolved. Returns counts.
 
@@ -344,6 +330,20 @@ def record_drift(source, logger, dryrun: bool, user=None, now=None) -> dict:
                 f"({DRIFT_KINDS.get(was, was)}; recorded {cf.get('lx_drift_recorded')}, "
                 f"reported {cf.get('lx_drift_reported')})."
             )
+            if events is not None:
+                events.append(
+                    drift_event(
+                        False,
+                        "Nautobot",
+                        csp.device.name or "",
+                        port_number(csp.name) or 0,
+                        was,
+                        cf.get("lx_drift_recorded") or "",
+                        cf.get("lx_drift_reported") or "",
+                        _lasted(cf.get("lx_drift_since"), now),
+                        now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    )
+                )
             for key in _DRIFT_KEYS:
                 cf[key] = None
             result["closed"] += 1
@@ -369,6 +369,20 @@ def record_drift(source, logger, dryrun: bool, user=None, now=None) -> dict:
         result["opened"] += 1
         result["open"] += 1
         changed.append(csp)
+        if events is not None:
+            events.append(
+                drift_event(
+                    True,
+                    "Nautobot",
+                    csp.device.name or "",
+                    port_number(csp.name) or 0,
+                    d.kind,
+                    values["lx_drift_recorded"],
+                    values["lx_drift_reported"],
+                    "",
+                    now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                )
+            )
 
     prefix = "Dry run, would record cable drift" if dryrun else "Cable drift"
     for csp in {c.pk: c for c in changed}.values():
@@ -389,3 +403,33 @@ def record_drift(source, logger, dryrun: bool, user=None, now=None) -> dict:
                 assigned_object=slc, user=user, note=f"{DRIFT_NOTE_PREFIX}:\n\n{body}"
             )
     return result
+
+
+def port_views() -> dict:
+    """PortView per numbered console server port of every SLC linked to Percepxion, keyed by
+    port pk: what Nautobot holds now, from the port custom fields the sync writes."""
+    from nautobot.dcim.models import ConsoleServerPort
+
+    from .percepxion.chat import PortView
+
+    out = {}
+    ports = ConsoleServerPort.objects.filter(
+        device__device_type__manufacturer__name=MANUFACTURER,
+        **{f"device___custom_field_data__{CF_DEVICE_ID}__isnull": False},
+    ).select_related("device")
+    for csp in ports:
+        number = port_number(csp.name)
+        if number is None:
+            continue
+        cf = csp._custom_field_data or {}
+        attached = bool(cf.get("lx_attached"))
+        out[csp.pk] = PortView(
+            slc=csp.device.name or "",
+            port=number,
+            attached=attached,
+            model=cf.get("lx_attached_model") or "",
+            serial=cf.get("lx_attached_serial") or "",
+            hostname=cf.get("lx_attached_hostname") or "",
+            state=cf.get("lx_port_state") or "",
+        )
+    return out

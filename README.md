@@ -208,6 +208,29 @@ Events use webhook-payload v1: an HMAC-SHA256 signature over `<timestamp>.<body>
 
 Focused syncs run as `sync_user`, or as the user who scheduled the change watch. They write through the same SSoT job, so the change log and the job results show each one.
 
+## Chat
+
+Every run of **Percepxion to Nautobot** and **Percepxion focused sync** can post console port changes and cable drift to Slack or Microsoft Teams through incoming webhooks. Keep each webhook URL in a Nautobot Secret (it's a credential) and list them in the app settings:
+
+```python
+"chat_webhooks": [
+    {"format": "slack", "secret": "Lantronix Slack webhook"},
+    {"format": "teams", "secret": "Lantronix Teams webhook"},
+],
+```
+
+`format` is `slack` for a Slack incoming webhook or `teams` for a Teams Workflows webhook, which gets an Adaptive Card. The Secret's value must be an `https://` URL. A missing Secret or a bad entry turns chat off for that run with an error in the job log that names the entry, never the URL. A dry run posts nothing.
+
+| Message | When |
+|---|---|
+| New device on port N | A port with no device now has one |
+| Different device on port N | The attached device's model, serial or hostname changed |
+| Device removed from port N | A port that had a device now has none (the message names the device that was there) |
+| Cable drift on port N | Cable drift opened (see [Cable drift](#cable-drift)) |
+| Cable drift resolved on port N | Cable drift closed, with how long it lasted |
+
+Each message lists the console server, port, model, hostname and state (or, for drift, what's recorded and what's reported). State changes while a device stays attached, last-seen updates and label edits aren't posted, and neither is anything from a console server's first sync. A run posts at most 20 messages; the rest become one "N more console port changes" message. Values that attached devices report are cut to 100 characters and escaped, so a device can't add mentions, links or formatting. A failed post is logged with its HTTP status, never the URL, and retried once after 5 seconds; it never fails or holds up the sync. Messages are posted after the sync's writes are saved.
+
 ## Metrics
 
 The app adds Prometheus metrics for your console servers to Nautobot's own `/metrics/` URL, built from what the **Percepxion change watch** last read, so schedule the change watch to keep them current. A scrape never calls Percepxion. Nautobot serves `/metrics/` without a login unless `METRICS_AUTHENTICATED` is on in `nautobot_config.py`; turn it on and scrape with a token when the URL is reachable from outside your monitoring network.

@@ -20,7 +20,7 @@ from .constants import CF_DEVICE_ID, MANUFACTURER
 from .coverage.job import ConsoleCoverageGate
 from .diffsync.nautobot import NautobotAdapter
 from .diffsync.percepxion import PercepxionAdapter
-from .percepxion import metrics
+from .percepxion import chat, metrics
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
 from .percepxion.sync_requests import SyncRequests
 from .percepxion.watch import changed, fingerprint, from_port_search
@@ -41,6 +41,38 @@ WATCH_CACHE_TTL = 24 * 60 * 60
 WATCH_KEY = "nautobot_ssot_lantronix:watch2"
 METRICS_KEY = "nautobot_ssot_lantronix:metrics"
 METRICS_CACHE_TTL = 7 * 24 * 60 * 60
+
+
+def chat_targets(logger=None) -> list:
+    """Chat webhooks from the ``chat_webhooks`` app setting. Each entry is
+    ``{"format": "slack" | "teams", "secret": "<Nautobot Secret name>"}``, the webhook URL held
+    in a Nautobot Secret, or ``"url"`` directly. A bad entry is logged (never its URL) and chat
+    is skipped; the sync goes on."""
+    raw = settings.PLUGINS_CONFIG.get("nautobot_ssot_lantronix", {}).get("chat_webhooks") or []
+    resolved = []
+    try:
+        if not isinstance(raw, list | tuple):
+            raise chat.ChatConfigError("chat_webhooks must be a list")
+        for i, entry in enumerate(raw):
+            if isinstance(entry, dict) and entry.get("secret") and not entry.get("url"):
+                from nautobot.extras.models import Secret
+
+                secret = Secret.objects.filter(name=entry["secret"]).first()
+                if secret is None:
+                    raise chat.ChatConfigError(f"chat_webhooks[{i}]: no Secret by that name")
+                try:
+                    url = secret.get_value()
+                except Exception:  # noqa: BLE001 - provider errors carry no URL; report the entry
+                    raise chat.ChatConfigError(
+                        f"chat_webhooks[{i}]: the Secret's value can't be read"
+                    ) from None
+                entry = {**entry, "url": url}
+            resolved.append(entry)
+        return chat.targets(resolved)
+    except chat.ChatConfigError as exc:
+        if logger is not None:
+            logger.error(f"Chat is off for this run: {exc}")
+        return []
 
 
 def _metrics_error(stage: str) -> None:
@@ -108,6 +140,8 @@ class PercepxionDataSource(DataSource):
         return self.source_config.manage_cables
 
     def sync_data(self, memory_profiling):
+        targets = [] if self.dryrun else chat_targets(self.logger)
+        before = cables.port_views() if targets else {}
         super().sync_data(memory_profiling)
         if self.source_adapter is None:
             return
@@ -116,14 +150,24 @@ class PercepxionDataSource(DataSource):
             cables.manage_cables(
                 self.source_adapter, self.logger, dryrun=self.dryrun, user=self.user
             )
+        drift_events = []
         drift = cables.record_drift(
-            self.source_adapter, self.logger, dryrun=self.dryrun, user=self.user
+            self.source_adapter,
+            self.logger,
+            dryrun=self.dryrun,
+            user=self.user,
+            events=drift_events,
         )
         if drift["opened"] or drift["closed"]:
             self.logger.info(
                 f"Cable drift: {drift['opened']} opened, {drift['closed']} resolved, "
                 f"{drift['open']} open"
             )
+        if targets:
+            events = chat.port_events(before, cables.port_views(), "Nautobot") + drift_events
+            if events:
+                result = chat.Poster(targets, "Nautobot", logger=self.logger).post(events)
+                self.logger.info(f"Chat: {result['posted']} posted, {result['failed']} failed")
 
     @property
     def source_config(self):

@@ -36,6 +36,8 @@ class LantronixSSoTConfig(NautobotAppConfig):
         # watch's last read may get before percepxion_exporter_up reports 0.
         "firmware_targets": {},
         "metrics_stale_minutes": 15,
+        # Chat: [{"format": "slack" | "teams", "secret": "<Nautobot Secret name>"}]
+        "chat_webhooks": [],
     }
 
 

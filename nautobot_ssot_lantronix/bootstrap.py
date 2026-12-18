@@ -9,6 +9,7 @@ from .constants import (
     CF_DEVICE_ID,
     CF_FIRMWARE,
     CF_MGMT_IP,
+    DRIFT_CF_LABELS,
     MANUFACTURER,
     NETWORK_DRIVER,
     PLATFORM_NAME,
@@ -54,6 +55,8 @@ def ensure_objects(config, logger) -> None:
             else CustomFieldTypeChoices.TYPE_TEXT
         )
         fields.append((key, label, cf_type, port_ct))
+    for key, label in DRIFT_CF_LABELS.items():
+        fields.append((key, label, CustomFieldTypeChoices.TYPE_TEXT, port_ct))
     for key, label, cf_type, ct in fields:
         cf, created = CustomField.objects.get_or_create(
             key=key, defaults={"label": label, "type": cf_type, "grouping": "Lantronix"}

@@ -101,10 +101,21 @@ class PercepxionDataSource(DataSource):
 
     def sync_data(self, memory_profiling):
         super().sync_data(memory_profiling)
-        if self.source_adapter is None or not self.cables_enabled():
+        if self.source_adapter is None:
             return
         # After the device and port sync, from the same Percepxion read: nothing is re-read.
-        cables.manage_cables(self.source_adapter, self.logger, dryrun=self.dryrun, user=self.user)
+        if self.cables_enabled():
+            cables.manage_cables(
+                self.source_adapter, self.logger, dryrun=self.dryrun, user=self.user
+            )
+        drift = cables.record_drift(
+            self.source_adapter, self.logger, dryrun=self.dryrun, user=self.user
+        )
+        if drift["opened"] or drift["closed"]:
+            self.logger.info(
+                f"Cable drift: {drift['opened']} opened, {drift['closed']} resolved, "
+                f"{drift['open']} open"
+            )
 
     @property
     def source_config(self):

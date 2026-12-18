@@ -34,6 +34,21 @@ PORT_CF_LABELS = {
     "lx_ssh_port": "Console SSH port",
 }
 
+# Cable drift on a console server port: what Nautobot's cable says against what the SLC reports.
+# lx_drift holds the kind, so a port list filters on it; it is empty when the port agrees.
+DRIFT_CF_LABELS = {
+    "lx_drift": "Cable drift",
+    "lx_drift_recorded": "Cable drift: recorded",
+    "lx_drift_reported": "Cable drift: reported",
+    "lx_drift_since": "Cable drift since",
+}
+DRIFT_KINDS = {
+    "disconnected": "cabled, the SLC reports Disconnected",
+    "not_recorded": "the SLC reports a device, no cable recorded",
+    "different_device": "cabled to a different device than the SLC reports",
+}
+DRIFT_NOTE_PREFIX = "Lantronix SSoT, cable drift"
+
 LABEL_MAX = 64
 DESCRIPTION_MAX = 200
 FACT_MAX = 100

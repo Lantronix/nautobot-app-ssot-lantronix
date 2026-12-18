@@ -1,9 +1,11 @@
-"""Console cables on synced SLC ports, made to match what each SLC reports.
+"""Console cables on synced SLC ports, made to match what each SLC reports, and cable drift.
 
-Runs after the device and port sync when ``manage_cables`` is on. The decisions come from
-``percepxion/cabling.py``, shared with the NetBox plugin; this module builds its inputs from the
-run's source adapter and Nautobot, and writes the plan in one transaction. Nautobot's job
-context records each write in the change log.
+Cable management runs after the device and port sync when ``manage_cables`` is on. Drift is
+recorded on every run, after any cable writes, so drift a run fixes is never recorded.
+
+The decisions come from ``percepxion/cabling.py``, shared with the NetBox plugin; this module
+builds its inputs from the run's source adapter and Nautobot, and writes the plan in one
+transaction. Nautobot's job context records each write in the change log.
 """
 
 from __future__ import annotations
@@ -12,7 +14,13 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .constants import CF_DEVICE_ID, MANUFACTURER
+from .constants import (
+    CF_DEVICE_ID,
+    DRIFT_CF_LABELS,
+    DRIFT_KINDS,
+    DRIFT_NOTE_PREFIX,
+    MANUFACTURER,
+)
 from .diffsync.models import LantronixConsolePort
 from .percepxion.cabling import (
     OTHER,
@@ -268,3 +276,116 @@ def _write(plan: CablePlan, snap: Snapshot, user) -> None:
     for device in Device.objects.filter(pk__in=list(notes)):
         lines = "\n".join(f"- {line}" for line in notes[device.pk])
         Note.objects.create(assigned_object=device, user=user, note=f"Lantronix SSoT:\n\n{lines}")
+
+
+_DRIFT_KEYS = tuple(DRIFT_CF_LABELS)
+
+
+def short_duration(delta) -> str:
+    """'3d 4h', '2h 5m', '7m', '40s'."""
+    seconds = max(int(delta.total_seconds()), 0)
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{seconds}s"
+
+
+def _recorded(port_pk, snap: Snapshot) -> str:
+    far = snap.cables.get(port_pk)
+    if far is None:
+        return "No cable"
+    if far is OTHER:
+        return "Cabled to something other than a console port"
+    return snap.names.get(far, "a console port")
+
+
+def _lasted(since: str, now) -> str:
+    from datetime import datetime
+
+    try:
+        return short_duration(now - datetime.fromisoformat(since))
+    except (TypeError, ValueError):
+        return "an unknown time"
+
+
+def record_drift(source, logger, dryrun: bool, user=None, now=None) -> dict:
+    """Set, update and clear each observed port's drift custom fields, with a note on the SLC
+    for every drift opened or resolved. Returns counts.
+
+    A port the run didn't observe (its SLC offline, no telemetry state) keeps what it has."""
+    from django.utils import timezone
+    from nautobot.dcim.models import ConsoleServerPort, Device
+    from nautobot.extras.models import Note
+
+    snap = snapshot(source)
+    result = {"opened": 0, "closed": 0, "open": 0}
+    if not snap.observed:
+        return result
+    now = now or timezone.now()
+    current = {d.port: d for d in plan_cables(snap.observed, snap.cables, snap.targets).drift}
+    notes = defaultdict(list)  # SLC pk -> note lines
+    changed = []
+    ports = ConsoleServerPort.objects.filter(pk__in=[o.port for o in snap.observed]).select_related(
+        "device"
+    )
+    for csp in ports:
+        cf = csp._custom_field_data
+        was = cf.get("lx_drift") or ""
+        d = current.get(csp.pk)
+        if was and (d is None or d.kind != was):
+            notes[csp.device_id].append(
+                f"{csp.name}: resolved after {_lasted(cf.get('lx_drift_since'), now)} "
+                f"({DRIFT_KINDS.get(was, was)}; recorded {cf.get('lx_drift_recorded')}, "
+                f"reported {cf.get('lx_drift_reported')})."
+            )
+            for key in _DRIFT_KEYS:
+                cf[key] = None
+            result["closed"] += 1
+            changed.append(csp)
+        if d is None:
+            continue
+        values = {
+            "lx_drift": d.kind,
+            "lx_drift_recorded": _recorded(csp.pk, snap)[:200],
+            "lx_drift_reported": d.reported[:200],
+        }
+        if cf.get("lx_drift") == d.kind:
+            if any(cf.get(k) != v for k, v in values.items()):
+                cf.update(values)
+                changed.append(csp)
+            result["open"] += 1
+            continue
+        cf.update(values, lx_drift_since=now.isoformat(timespec="seconds"))
+        notes[csp.device_id].append(
+            f"{csp.name}: {DRIFT_KINDS[d.kind]} (recorded {values['lx_drift_recorded']}, "
+            f"reported {values['lx_drift_reported']})."
+        )
+        result["opened"] += 1
+        result["open"] += 1
+        changed.append(csp)
+
+    prefix = "Dry run, would record cable drift" if dryrun else "Cable drift"
+    for csp in {c.pk: c for c in changed}.values():
+        for line in notes[csp.device_id]:
+            if line.startswith(f"{csp.name}:"):
+                log = logger.info if dryrun or "resolved after" in line else logger.warning
+                log(f"{prefix} on {csp.device.name} {line}")
+    if dryrun or not changed:
+        return result
+    from django.db import transaction
+
+    with transaction.atomic():
+        for csp in {c.pk: c for c in changed}.values():
+            csp.validated_save()
+        for slc in Device.objects.filter(pk__in=list(notes)):
+            body = "\n".join(f"- {line}" for line in notes[slc.pk])
+            Note.objects.create(
+                assigned_object=slc, user=user, note=f"{DRIFT_NOTE_PREFIX}:\n\n{body}"
+            )
+    return result

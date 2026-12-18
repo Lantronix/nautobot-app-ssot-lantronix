@@ -10,7 +10,8 @@ from django.test import TestCase
 from nautobot.core.testing import TransactionTestCase, create_job_result_and_run_job
 from nautobot.extras.choices import JobResultStatusChoices
 
-from ..cables import CABLE_LABEL, TAG, manage_cables
+from ..cables import CABLE_LABEL, TAG, manage_cables, record_drift
+from ..constants import DRIFT_NOTE_PREFIX
 from ..diffsync.nautobot import NautobotAdapter
 from ..diffsync.percepxion import PercepxionAdapter
 from ..jobs import PercepxionDataSource
@@ -123,10 +124,11 @@ def counts():
     from nautobot.dcim.models import Cable
     from nautobot.extras.models import Note, Tag
 
-    return Cable.objects.count(), Note.objects.count(), Tag.objects.filter(name=TAG).count()
+    notes = Note.objects.exclude(note__startswith=DRIFT_NOTE_PREFIX).count()
+    return Cable.objects.count(), notes, Tag.objects.filter(name=TAG).count()
 
 
-class CableApplyTests(TestCase):
+class _CableWorld(TestCase):
     """The apply layer called directly, after the same sync the job runs."""
 
     @classmethod
@@ -153,6 +155,8 @@ class CableApplyTests(TestCase):
         self.sync()
         seed_cables()
 
+
+class CableApplyTests(_CableWorld):
     def test_recabled_slc_moves_the_device_and_removes_disconnected_cables(self):
         from nautobot.dcim.models import Cable, Device
         from nautobot.extras.models import Note
@@ -228,6 +232,76 @@ class CableApplyTests(TestCase):
         plan = manage_cables(self.sync(), logging.getLogger("test"), dryrun=False)
         self.assertIn("port_cabled_elsewhere", {f.kind for f in plan.findings})
         self.assertEqual(slc_port(4).get_cable_peer(), front)
+
+
+def drift():
+    """SLC-A port name -> (kind, recorded, reported), for every port with open drift."""
+    from nautobot.dcim.models import ConsoleServerPort
+
+    out = {}
+    for csp in ConsoleServerPort.objects.filter(device__name="SLC-A"):
+        cf = csp._custom_field_data
+        if cf.get("lx_drift"):
+            out[csp.name] = (cf["lx_drift"], cf["lx_drift_recorded"], cf["lx_drift_reported"])
+    return out
+
+
+SEEDED_DRIFT = {
+    "Port-01": ("disconnected", "slc-lab-01 Console", "Disconnected"),
+    "Port-03": ("different_device", "firewall-01 Console", "edge-switch-01"),
+    "Port-04": ("disconnected", "lab-switch Console", "Disconnected"),
+    "Port-14": ("disconnected", "edge-switch-01 Console", "Disconnected"),
+}
+
+
+class DriftTests(_CableWorld):
+    """Drift custom fields and notes, with cable management off and on."""
+
+    def drift_run(self, **kwargs):
+        return record_drift(self.sync(**kwargs), logging.getLogger("test"), dryrun=False)
+
+    def slc_notes(self):
+        from nautobot.extras.models import Note
+
+        return list(
+            Note.objects.filter(note__startswith=DRIFT_NOTE_PREFIX).values_list("note", flat=True)
+        )
+
+    def test_unmanaged_cables_record_every_difference(self):
+        with self.assertLogs("test", "WARNING"):
+            result = self.drift_run()
+        self.assertEqual(drift(), SEEDED_DRIFT)  # Port-05 is unidentified: no drift
+        self.assertEqual(result, {"opened": 4, "closed": 0, "open": 4})
+        (note,) = self.slc_notes()
+        self.assertIn("Port-03: cabled to a different device", note)
+        self.assertTrue(slc_port(1)._custom_field_data["lx_drift_since"])
+
+    def test_a_second_run_keeps_the_open_time_and_adds_no_note(self):
+        self.drift_run()
+        since = slc_port(1)._custom_field_data["lx_drift_since"]
+        self.assertEqual(self.drift_run(), {"opened": 0, "closed": 0, "open": 4})
+        self.assertEqual(slc_port(1)._custom_field_data["lx_drift_since"], since)
+        self.assertEqual(len(self.slc_notes()), 1)
+
+    def test_managed_cables_fix_the_drift_before_it_is_recorded(self):
+        self.drift_run()
+        manage_cables(self.sync(), logging.getLogger("test"), dryrun=False)
+        result = self.drift_run()
+        self.assertEqual(drift(), {})
+        self.assertEqual(result, {"opened": 0, "closed": 4, "open": 0})
+        self.assertIn("resolved after", self.slc_notes()[-1])
+        self.assertIsNone(slc_port(1)._custom_field_data["lx_drift_since"])
+
+    def test_ports_without_a_telemetry_state_keep_their_drift(self):
+        self.drift_run()
+        self.assertEqual(self.drift_run(states={}), {"opened": 0, "closed": 0, "open": 0})
+        self.assertEqual(drift(), SEEDED_DRIFT)
+
+    def test_dry_run_writes_nothing(self):
+        before = (drift(), self.slc_notes())
+        result = record_drift(self.sync(), logging.getLogger("test"), dryrun=True)
+        self.assertEqual(result["opened"], 4)
+        self.assertEqual((drift(), self.slc_notes()), before)
 
 
 class CableJobTests(TransactionTestCase):

@@ -179,6 +179,18 @@ New cables have status Connected, the label "Observed by SLC discovery" and the 
 
 The job's **Manage console cables** input turns it on or off for one run. Leave it at **App setting** for scheduled and API runs, which send no input.
 
+### Cable drift
+
+Every run, full or focused, with cable management on or off, compares Nautobot's console cables with what each SLC reports, port by port, and records each difference on the SLC's console server port in four custom fields: **Cable drift** (`lx_drift`), **Cable drift: recorded**, **Cable drift: reported** and **Cable drift since**.
+
+| `lx_drift` | Meaning |
+|---|---|
+| `disconnected` | Nautobot has a cable on the port; the SLC reports it Disconnected |
+| `not_recorded` | The SLC reports a device that matches one Nautobot device, and the port has no cable |
+| `different_device` | The cable goes to another device than the one the SLC reports |
+
+When drift opens or resolves, the run adds a note to the SLC naming the port, both sides and, on resolution, how long it lasted, and logs it. Filter console server ports on the **Cable drift** field to list current drift. With cable management on, the run fixes what it can first, so the drift left is what it wasn't allowed to fix (the job log says why). Ports with no telemetry state in a run keep their fields as they were. A port whose attached device isn't identified, or matches no Nautobot device, has no drift. A dry run logs drift and writes nothing.
+
 ## Syncing on change
 
 **Percepxion to Nautobot** reads every console server. Two jobs keep Nautobot current between its runs by syncing only the units that changed, usually within seconds of the change:

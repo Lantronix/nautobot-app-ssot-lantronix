@@ -2,7 +2,7 @@
 
 from nautobot.apps.urls import NautobotUIViewSetRouter
 
-from .pins import SlcCertificatePinUIViewSet
+from .views import SlcCertificatePinUIViewSet
 
 router = NautobotUIViewSetRouter()
 router.register("slc-certificate-pins", SlcCertificatePinUIViewSet)

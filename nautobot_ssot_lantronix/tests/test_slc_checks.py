@@ -408,3 +408,26 @@ class SlcPinPermissionTests(_SlcWorld):
             self.URL, {**body, "address": "127.0.0.1"}, content_type="application/json", **auth
         )
         self.assertEqual(r.status_code, 400)
+
+    def test_every_pin_page_renders(self):
+        # The list page looks its filter set and forms up by module and name; a missing one is
+        # a server error.
+        from django.contrib.auth import get_user_model
+
+        admin = get_user_model().objects.create(username="root", is_superuser=True, is_staff=True)
+        self.client.force_login(admin)
+        base = "/plugins/ssot-lantronix/slc-certificate-pins/"
+        one = f"{base}{self.pin.pk}/"
+        for url in (
+            base,
+            f"{base}?q=slc",
+            f"{base}?device={self.slc.pk}",
+            f"{base}add/",
+            one,
+            f"{one}edit/",
+            f"{one}delete/",
+            f"{one}changelog/",
+            f"{one}notes/",
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)

@@ -17,10 +17,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .. import settings as app_settings
+from ..filters import SlcCertificatePinFilterSet
 from ..jobs import focused_job_model, request_sync, sync_requests
 from ..models import SlcCertificatePin
 from ..percepxion.events import MAX_BODY, EventRejected, parse, verify
-from ..pins import SlcCertificatePinFilterSet
 from .serializers import SlcCertificatePinSerializer
 
 log = logging.getLogger("nautobot_ssot_lantronix.events")

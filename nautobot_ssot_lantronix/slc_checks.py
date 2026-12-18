@@ -176,11 +176,22 @@ def _offer(device, cert: str, host: str, now) -> None:
     )
 
 
-def offer_for(device):
-    """The certificate the check last saw ``device`` offer, or None."""
+def _clear_offers(devices) -> None:
     from .models import SlcCertificateOffer
 
-    return SlcCertificateOffer.objects.filter(device=device).first()
+    if devices:
+        SlcCertificateOffer.objects.filter(device__in=devices).delete()
+
+
+def offer_for(device):
+    """The certificate the check last saw ``device`` offer, or None. None too when the device's
+    address has changed since: that offer was read somewhere else."""
+    from .models import SlcCertificateOffer
+
+    offer = SlcCertificateOffer.objects.filter(device=device).first()
+    if offer is None or not same_address(offer.address, address(device)):
+        return None
+    return offer
 
 
 def run(
@@ -215,6 +226,7 @@ def run(
     on = [d for d in slcs if (d._custom_field_data or {}).get(CF_SLC_CHECK) is True]
     off = [d for d in slcs if d not in on]
     _close_all(off, now, logger, user, events, counts)
+    _clear_offers(off)
     due = []
     for d in on:
         checked = _when((d._custom_field_data or {}).get("lx_slc_checked"))
@@ -276,6 +288,10 @@ def run(
     for d in due:
         read, offer = results.get(("read", d.pk)), results.get(("offer", d.pk))
         offered_pin = offer if isinstance(offer, str) else ""
+        if not offered_pin:
+            # An offer is only ever this run's: one from an earlier run, another address or
+            # before a failed probe isn't kept for anyone to pin.
+            _offer(d, "", "", now)
         if read is None and offer is None:
             continue  # recorded above
         host = address(d)

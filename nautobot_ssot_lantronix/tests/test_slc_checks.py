@@ -212,6 +212,34 @@ class SlcCheckTests(_SlcWorld):
         self.assertIsNone(self.offer())
         self.assertIsNone(pin_button(admin, self.slc))
 
+    def test_an_offer_lasts_only_while_it_is_current(self):
+        from nautobot.dcim.models import Device
+
+        from ..models import SlcCertificateOffer
+
+        self.pin.delete()
+        self.check()
+        self.assertIsNotNone(self.offer())
+        # The device's address changes: the old offer isn't shown for it.
+        cf = dict(Device.objects.get(pk=self.slc.pk)._custom_field_data)
+        cf["lx_mgmt_ip"] = "192.0.2.99"
+        Device.objects.filter(pk=self.slc.pk).update(_custom_field_data=cf)
+        self.slc.refresh_from_db()
+        self.assertIsNone(self.offer())
+        # A probe that gets no certificate clears it.
+        with mock.patch(
+            f"{CHECKS}.offered_fingerprint", side_effect=SlcError("unreachable", "No answer")
+        ):
+            self.check()
+        self.assertFalse(SlcCertificateOffer.objects.filter(device=self.slc))
+        # So does turning the check off.
+        self.check()
+        self.assertTrue(SlcCertificateOffer.objects.filter(device=self.slc))
+        self.slc._custom_field_data["lx_slc_check"] = False
+        self.slc.validated_save()
+        self.check()
+        self.assertFalse(SlcCertificateOffer.objects.filter(device=self.slc))
+
     def test_the_device_has_no_pin_field(self):
         from nautobot.extras.models import CustomField
 

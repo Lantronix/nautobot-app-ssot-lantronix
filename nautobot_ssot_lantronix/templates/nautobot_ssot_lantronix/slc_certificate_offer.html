@@ -1,0 +1,9 @@
+<div class="card mb-3 panel panel-default">
+    <div class="card-header panel-heading"><strong>SLC check: certificate offered</strong></div>
+    <table class="table table-hover panel-body attr-table">
+        <tr><td>SHA-256</td><td><code>{{ offer.display_pin }}</code></td></tr>
+        <tr><td>Address</td><td>{{ offer.address }}</td></tr>
+        <tr><td>Seen</td><td>{{ offer.seen }}</td></tr>
+    </table>
+    <div class="card-footer panel-footer text-muted">Recorded by the SLC check, not entered by a user. Compare it with the SLC's own certificate before you pin it.</div>
+</div>

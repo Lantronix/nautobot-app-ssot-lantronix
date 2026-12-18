@@ -5,6 +5,9 @@ offer and the one address the login may go to. It's its own object with its own 
 whoever may edit an SLC's device can turn the check on and change the device's address but can't
 redirect the login. Grant add and change on SLC certificate pins only to those who may decide
 where the check's login goes.
+
+The certificate an unpinned SLC offers is kept in ``SlcCertificateOffer``, written only by the
+check: it has no edit view or API, so a device editor can't plant a fingerprint for someone to pin.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import ipaddress
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
-from nautobot.apps.models import PrimaryModel
+from nautobot.apps.models import BaseModel, PrimaryModel
 
 from .constants import MANUFACTURER
 from .percepxion import slccheck
@@ -85,3 +88,26 @@ class SlcCertificatePin(PrimaryModel):
             errors["device"] = f"Pins are for {MANUFACTURER} SLCs"
         if errors:
             raise ValidationError(errors)
+
+
+class SlcCertificateOffer(BaseModel):
+    """The certificate the check last saw an SLC offer, where no pin let it sign in. Written only
+    by the check (no form, view or API writes it); shown on the device page and used to fill in
+    the pin form."""
+
+    device = models.OneToOneField(
+        to="dcim.Device", on_delete=models.CASCADE, related_name="lx_slc_offer"
+    )
+    cert_sha256 = models.CharField(max_length=64)
+    address = models.CharField(max_length=45)
+    seen = models.DateTimeField()
+
+    class Meta:
+        verbose_name = "SLC certificate offer"
+
+    def __str__(self):
+        return f"{self.device} certificate offer" if self.device_id else "SLC certificate offer"
+
+    @property
+    def display_pin(self) -> str:
+        return slccheck.pin_display(self.cert_sha256)

@@ -1,4 +1,4 @@
-# SLC certificate pins. Depends only on migrations every supported Nautobot release has.
+# SLC certificate pins and offers. Depends only on migrations every supported Nautobot release has.
 
 import uuid
 
@@ -18,6 +18,35 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.CreateModel(
+            name="SlcCertificateOffer",
+            fields=[
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                        unique=True,
+                    ),
+                ),
+                ("cert_sha256", models.CharField(max_length=64)),
+                ("address", models.CharField(max_length=45)),
+                ("seen", models.DateTimeField()),
+                (
+                    "device",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="lx_slc_offer",
+                        to="dcim.device",
+                    ),
+                ),
+            ],
+            options={
+                "verbose_name": "SLC certificate offer",
+            },
+        ),
         migrations.CreateModel(
             name="SlcCertificatePin",
             fields=[

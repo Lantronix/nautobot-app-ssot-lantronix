@@ -119,6 +119,11 @@ class _SlcWorld(_WatchWorld):
 
         return ConsoleServerPort.objects.get(device=self.slc, name="Port-01")._custom_field_data
 
+    def offer(self):
+        from ..slc_checks import offer_for
+
+        return offer_for(self.slc)
+
     def titles(self):
         return [p["blocks"][0]["text"]["text"] for p in self.posts]
 
@@ -164,7 +169,7 @@ class SlcCheckTests(_SlcWorld):
         self.check()
         self.assertEqual(self.reads, [])
         self.assertEqual(self.cf("lx_slc_check_status"), "awaiting_pin")
-        self.assertTrue(self.cf("lx_slc_cert_offered").startswith("CD:CD:"))
+        self.assertEqual(self.offer().cert_sha256, OFFERED)
 
     def test_a_changed_address_sends_no_login_until_accepted(self):
         from nautobot.dcim.models import Device
@@ -179,13 +184,33 @@ class SlcCheckTests(_SlcWorld):
         self.assertEqual(len(self.reads), 1)
         self.assertEqual(self.offers, ["192.0.2.99"])
         self.assertEqual(self.cf("lx_slc_check_status"), "address_changed")
-        self.assertTrue(self.cf("lx_slc_cert_offered").endswith("from 192.0.2.99"))
+        self.assertEqual(self.offer().address, "192.0.2.99")
         # Someone allowed to change pins accepts the new address.
         self.pin.address = "192.0.2.99"
         self.pin.validated_save()
         self.check()
         self.assertEqual(self.reads[-1][0], "192.0.2.99")
         self.assertEqual(self.cf("lx_slc_check_status"), "ok")
+
+    def test_the_offer_is_the_checks_own_and_clears_once_pinned(self):
+        from django.contrib.auth import get_user_model
+
+        from ..template_content import pin_button
+
+        admin = get_user_model().objects.create(username="pin-admin", is_superuser=True)
+        self.pin.delete()
+        # A device editor's custom field can't suggest a pin: only the check's record can.
+        self.slc._custom_field_data["lx_slc_cert_offered"] = "EE:EE from 192.0.2.66"
+        self.slc.save()
+        self.assertIsNone(pin_button(admin, self.slc))
+        self.check()
+        button = pin_button(admin, self.slc)
+        self.assertIn("address=192.0.2.10", button["url"])
+        self.assertTrue(button["cert"].startswith("CD:CD:"))
+        self.pin = self.make_pin(OFFERED)
+        self.check()
+        self.assertIsNone(self.offer())
+        self.assertIsNone(pin_button(admin, self.slc))
 
     def test_the_device_has_no_pin_field(self):
         from nautobot.extras.models import CustomField
@@ -220,7 +245,7 @@ class SlcCheckTests(_SlcWorld):
         self.read_error = SlcError("pin_mismatch", "The SLC's certificate doesn't match the pin")
         self.check()
         self.assertEqual(self.cf("lx_slc_check_status"), "pin_mismatch")
-        self.assertTrue(self.cf("lx_slc_cert_offered").startswith("CD:CD:"))
+        self.assertEqual(self.offer().cert_sha256, OFFERED)
 
     def test_a_secrets_group_not_allowed_sends_no_login(self):
         self.app["slc_check_secrets_groups"] = ["Some other group"]

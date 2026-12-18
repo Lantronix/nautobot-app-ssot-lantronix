@@ -163,6 +163,26 @@ def _record(device, now, **values) -> None:
         Device.objects.filter(pk=device.pk).update(_custom_field_data=cf)
 
 
+def _offer(device, cert: str, host: str, now) -> None:
+    """Keep the certificate the SLC offered at ``host``, or clear it (``cert`` empty) once the
+    pinned certificate answered. Only the check writes offers."""
+    from .models import SlcCertificateOffer
+
+    if not cert:
+        SlcCertificateOffer.objects.filter(device=device).delete()
+        return
+    SlcCertificateOffer.objects.update_or_create(
+        device=device, defaults={"cert_sha256": cert, "address": host, "seen": now}
+    )
+
+
+def offer_for(device):
+    """The certificate the check last saw ``device`` offer, or None."""
+    from .models import SlcCertificateOffer
+
+    return SlcCertificateOffer.objects.filter(device=device).first()
+
+
 def run(
     states,
     devices,
@@ -259,7 +279,8 @@ def run(
         if read is None and offer is None:
             continue  # recorded above
         host = address(d)
-        shown = f"{slccheck.pin_display(offered_pin)} from {host}" if offered_pin else ""
+        if offered_pin:
+            _offer(d, offered_pin, host, now)
         if read is None:
             pin_obj = pin_for(d)
             if pin_obj is not None:
@@ -277,7 +298,7 @@ def run(
                     "Compare the offered certificate with the SLC's own, then add an SLC "
                     "certificate pin for it"
                 )
-            _record(d, now, check_status=status, check_detail=detail, cert_offered=shown)
+            _record(d, now, check_status=status, check_detail=detail)
             log = logger.warning if status == "address_changed" else logger.info
             log(f"SLC check {d.name}: {detail}")
             continue
@@ -287,7 +308,6 @@ def run(
                 now,
                 check_status=read.status,
                 check_detail=str(read),
-                cert_offered=shown,
             )
             logger.warning(f"SLC check {d.name}: {read}")
             continue
@@ -312,8 +332,8 @@ def run(
             check_status="ok",
             check_detail=" ".join([detail + "."] + [w + "." for w in warnings])[:500],
             last_read=now.isoformat(timespec="seconds"),
-            cert_offered="",
         )
+        _offer(d, "", host, now)
         logger.info(
             f"SLC check {d.name}: signed in as {logins[d.pk][0]}, read {len(read.ports)} ports, "
             f"signed out ({read.seconds} s)"

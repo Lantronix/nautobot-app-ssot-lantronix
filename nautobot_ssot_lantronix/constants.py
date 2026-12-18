@@ -59,7 +59,6 @@ SLC_CHECK_RESULT_CF = {
     "lx_slc_check_detail": "SLC check: detail",
     "lx_slc_checked": "SLC check: checked",
     "lx_slc_last_read": "SLC check: last read",
-    "lx_slc_cert_offered": "SLC check: certificate offered",
 }
 SLC_CHECK_GROUP = "Lantronix SLC check"
 # Percepxion drift on a console server port: Percepxion's state against the SLC's own report.

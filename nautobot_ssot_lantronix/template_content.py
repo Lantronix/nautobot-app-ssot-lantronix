@@ -98,24 +98,28 @@ def served_ports(user, device) -> list[dict]:
 
 def pin_button(user, device) -> dict | None:
     """Link to pin the certificate the SLC check last saw offered, for users who may add or
-    change SLC certificate pins. The form opens filled in; nothing is saved until it's sent."""
+    change SLC certificate pins. The values come only from the check's own record of the offer
+    (``SlcCertificateOffer``), never from fields a device editor can write. The form opens
+    filled in; nothing is saved until it's sent."""
     from urllib.parse import urlencode
 
     from django.urls import reverse
 
     from .models import SlcCertificatePin
-    from .slc_checks import pin_for
+    from .slc_checks import offer_for, pin_for
 
-    offered = ((device.cf or {}).get("lx_slc_cert_offered") or "").split(" from ")
-    if len(offered) != 2 or not (device.cf or {}).get(CF_SLC_CHECK):
+    if not (device.cf or {}).get(CF_SLC_CHECK):
         return None
-    cert, host = offered
+    offer = offer_for(device)
+    if offer is None:
+        return None
+    cert = slccheck_display(offer.cert_sha256)
     existing = pin_for(device)
     if existing is None:
         if not user.has_perm("nautobot_ssot_lantronix.add_slccertificatepin"):
             return None
         url = reverse("plugins:nautobot_ssot_lantronix:slccertificatepin_add")
-        query = {"device": device.pk, "cert_sha256": cert, "address": host}
+        query = {"device": device.pk, "cert_sha256": cert, "address": offer.address}
     else:
         allowed = SlcCertificatePin.objects.restrict(user, "change").filter(pk=existing.pk)
         if not allowed.exists():
@@ -123,8 +127,19 @@ def pin_button(user, device) -> dict | None:
         url = reverse(
             "plugins:nautobot_ssot_lantronix:slccertificatepin_edit", kwargs={"pk": existing.pk}
         )
-        query = {"cert_sha256": cert, "address": host}
-    return {"url": f"{url}?{urlencode(query)}", "cert": cert, "host": host}
+        query = {"cert_sha256": cert, "address": offer.address}
+    return {
+        "url": f"{url}?{urlencode(query)}",
+        "cert": cert,
+        "host": offer.address,
+        "seen": offer.seen,
+    }
+
+
+def slccheck_display(pin: str) -> str:
+    from .percepxion.slccheck import pin_display
+
+    return pin_display(pin)
 
 
 class DeviceConsole(TemplateExtension):
@@ -153,10 +168,21 @@ class DeviceConsole(TemplateExtension):
         device = self.context["object"]
         if not user or not (device.cf or {}).get(CF_DEVICE_ID):
             return ""
+        html = ""
+        if (device.cf or {}).get(CF_SLC_CHECK):
+            from .slc_checks import offer_for
+
+            offer = offer_for(device)
+            if offer is not None:
+                html += self.render(
+                    TEMPLATES + "slc_certificate_offer.html", extra_context={"offer": offer}
+                )
         rows = served_ports(user, device)
-        if not rows:
-            return ""
-        return self.render(TEMPLATES + "console_ports_in_use.html", extra_context={"rows": rows})
+        if rows:
+            html += self.render(
+                TEMPLATES + "console_ports_in_use.html", extra_context={"rows": rows}
+            )
+        return html
 
 
 template_extensions = [DeviceConsole]

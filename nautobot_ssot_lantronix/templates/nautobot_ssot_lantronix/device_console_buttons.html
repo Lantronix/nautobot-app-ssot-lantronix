@@ -2,5 +2,5 @@
 <a href="ssh://{{ path.ssh_target }}" class="btn btn-primary" rel="noopener noreferrer" title="SSH to {{ path.ssh_target }}: {{ path.server_port.device }} {{ path.server_port.name }}"><span class="mdi mdi-console" aria-hidden="true"></span> Open console{% if several %} ({{ path.console_port.name }}){% endif %}</a>
 {% endfor %}
 {% if pin %}
-<a href="{{ pin.url }}" class="btn btn-warning" title="Compare {{ pin.cert }} with the SLC's own certificate before you save the pin"><span class="mdi mdi-certificate" aria-hidden="true"></span> Pin offered certificate</a>
+<a href="{{ pin.url }}" class="btn btn-warning" title="Offered at {{ pin.host }}, {{ pin.seen }}: compare {{ pin.cert }} with the SLC's own certificate before you save the pin"><span class="mdi mdi-certificate" aria-hidden="true"></span> Pin offered certificate</a>
 {% endif %}

@@ -127,6 +127,10 @@ PLUGINS_CONFIG = {
         # "manage_cables": True,           # console cables follow the SLC (see Console cables)
         # "webhook_secrets": [...],        # or PERCEPXION_WEBHOOK_SECRETS (see Syncing on change)
         # "sync_user": "percepxion-sync",  # or PERCEPXION_SYNC_USER
+        # Direct SLC check (see Direct SLC check):
+        # "slc_check_interval_minutes": 15,             # 5 to 1440
+        # "slc_check_secrets_groups": ["SLC check login"],  # the only groups whose login it sends
+        # "slc_check_networks": ["10.20.0.0/16"],       # required: the only networks it reaches
     },
 }
 ```
@@ -208,6 +212,28 @@ Events use webhook-payload v1: an HMAC-SHA256 signature over `<timestamp>.<body>
 
 Focused syncs run as `sync_user`, or as the user who scheduled the change watch. They write through the same SSoT job, so the change log and the job results show each one.
 
+## Direct SLC check
+
+Percepxion's view of a port can differ from the SLC's own, for example after an interruption in the SLC's connection to Percepxion. Where Nautobot can reach an SLC over HTTPS, the **Percepxion change watch** can read the SLC's port list from the SLC itself and compare it with Percepxion's. It's off until you turn on **SLC check** (`lx_slc_check`) on the SLC's device, in the **Lantronix SLC check** custom field group.
+
+**The login.** The SLC has no read-only right. The least that can read ports is a local user with only the **Device Port Operations** (`do`) right and its data, listen and clear ports set to an unused port such as U1, so it can't open, watch or clear any device console. On each SLC's CLI:
+
+```
+set localusers add portcheck group default permissions do dataports U1 listenports U1 clearports U1
+```
+
+Put the login in a Secrets Group with access type **REST** and secret types **Username** and **Password**, name that group in `slc_check_secrets_groups`, and assign it to the SLC's device. The check sends no login from any group not named there, because anyone who can edit a device can assign it a Secrets Group. Set `slc_check_networks` to your SLCs' management networks: a check never connects anywhere else, whatever a device's address is changed to, and with it unset no SLC is contacted. Loopback, link-local, multicast and reserved addresses are always refused. The app reads the Secrets at check time and stores nothing. After each read the check reports, as a warning, any right or device port the SLC says the login has beyond that, and warns once the password Secret was last changed more than 90 days ago (edit the Secret when you rotate the password). Use a local SLC user: directory logins (TACACS+, RADIUS, LDAP) aren't supported for this check yet.
+
+**The certificate.** SLCs use self-signed certificates, so each check pins the SLC's certificate by SHA-256 fingerprint in **SLC check: certificate SHA-256** (`lx_slc_cert_sha256`, 64 hex digits, colons allowed). The comparison happens in the TLS handshake: no login is sent to an SLC whose certificate doesn't match. Use your own record of the certificate (for example `openssl x509 -noout -fingerprint -sha256 -in slc.pem`). If you leave it empty, the first check reads only the certificate the SLC offers, sends nothing else, and writes that fingerprint to **SLC check: certificate offered**; compare it with the SLC's before you copy it into the certificate field. A pin holds only for the address where it first matched, recorded in **SLC check: pinned for**. If the SLC's address changes (its primary IP or `lx_mgmt_ip`), the check sends no login, writes what the new address offers to **SLC check: certificate offered**, and waits; after comparing it, clear **SLC check: pinned for** to accept the new address. Editing an IP address alone can't redirect the login. A replaced certificate stops the check the same way. Anyone who can edit the SLC's device can turn the check on, change its pin, choose among the allowed Secrets Groups and accept a new address, within those networks.
+
+**Known limit.** The certificate pin is a device custom field, so a user who can edit an SLC's device can change its pin and its address together and have the check send the SLC login to a host they control inside `slc_check_networks`. That login can read port state and nothing else. Until pinning has its own permission, grant change permission on SLC devices only to people you'd trust with the SLC login, keep `slc_check_networks` as narrow as your SLC management networks, and give the login only the `do` right with ports set to U1.
+
+**What a check does.** At most once per `slc_check_interval_minutes` (15 by default), right after the change watch's port search, for each SLC Percepxion shows connected: it signs in, reads `GET /api/v2/ports` once, signs out, and compares each port's discovery state, and, when both sides show the same attached state, the attached device's hostname. Up to four SLCs are read at a time; a 16-port SLC takes about 4 seconds. Its address is the primary IP, else the management IP Percepxion reports. Loopback and link-local addresses are refused. A port the SLC changed in the last two minutes isn't compared yet. The result goes in the device's **SLC check: result**, **detail**, **checked** and **last read** fields, written without a change-log entry so a check every 15 minutes doesn't fill the change log.
+
+**Percepxion drift.** A difference seen on two checks in a row, with the same values, is recorded on the SLC's console server port in **Percepxion drift** (`lx_px_drift`: `state` or `device`), **Percepxion drift: Percepxion shows**, **Percepxion drift: SLC shows** and **Percepxion drift since**, with a note on the SLC. A check that compares the port and finds agreement clears the fields and adds a note with how long it lasted. A check that can't read the SLC leaves them as they are. Turning the check off clears them. Each opened and resolved drift is posted to [chat](#chat).
+
+Each check writes one line to the change watch's job log: the SLC, the login used, how many ports it read and how long it took. The SLC's own audit log records each REST login.
+
 ## Chat
 
 Every run of **Percepxion to Nautobot** and **Percepxion focused sync** can post console port changes and cable drift to Slack or Microsoft Teams through incoming webhooks. Keep each webhook URL in a Nautobot Secret (it's a credential) and list them in the app settings:
@@ -228,6 +254,8 @@ Every run of **Percepxion to Nautobot** and **Percepxion focused sync** can post
 | Device removed from port N | A port that had a device now has none (the message names the device that was there) |
 | Cable drift on port N | Cable drift opened (see [Cable drift](#cable-drift)) |
 | Cable drift resolved on port N | Cable drift closed, with how long it lasted |
+| Percepxion out of step on port N | Percepxion drift opened, from the change watch (see [Direct SLC check](#direct-slc-check)) |
+| Percepxion back in step on port N | Percepxion drift cleared, with how long it lasted |
 
 Each message lists the console server, port, model, hostname and state (or, for drift, what's recorded and what's reported). State changes while a device stays attached, last-seen updates and label edits aren't posted, and neither is anything from a console server's first sync. A run posts at most 20 messages; the rest become one "N more console port changes" message. Values that attached devices report are cut to 100 characters and escaped, so a device can't add mentions, links or formatting. A failed post is logged with its HTTP status, never the URL, and retried once after 5 seconds; it never fails or holds up the sync. Messages are posted after the sync's writes are saved.
 
@@ -251,6 +279,9 @@ Each change watch run adds one Percepxion device search to its port search, for 
 | `percepxion_port_attached` | `device_id`, `device`, `port` | 1 unless the port is Disconnected |
 | `percepxion_managed_device_info` | plus `hostname`, `make`, `os`, `os_version`, `model` | 1 per attached device |
 | `lantronix_cable_drift` | `device_id`, `device`, `port`, `kind` | 1 per open cable drift |
+| `lantronix_percepxion_drift` | `device_id`, `device`, `port`, `kind` | 1 per open Percepxion drift (`state` or `device`) |
+| `lantronix_slc_check_up` | `device_id`, `device` | 1 when the last direct check read the SLC, per SLC with the check on |
+| `lantronix_slc_check_last_success_timestamp_seconds` | `device_id`, `device` | Time of the last direct check that read the SLC |
 
 The names and labels are a stable contract, so dashboards and alert rules built on them keep working across releases. Port sessions and managed-device uptime, CPU, memory and onboarded time need per-unit telemetry reads, which the watch doesn't make, so they aren't served.
 

@@ -9,17 +9,25 @@ from .constants import (
     CF_DEVICE_ID,
     CF_FIRMWARE,
     CF_MGMT_IP,
+    CF_SLC_CHECK,
+    CF_SLC_PIN,
     DRIFT_CF_LABELS,
     MANUFACTURER,
     NETWORK_DRIVER,
     PLATFORM_NAME,
     PORT_CF_LABELS,
+    PX_DRIFT_CF_LABELS,
+    SLC_CHECK_GROUP,
+    SLC_CHECK_RESULT_CF,
+    SLC_CHECK_SETTINGS_CF,
     SSH_PORT_OFF,
 )
 
 LINK_NAME = "Lantronix: Open console"
 _OCTET = r"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 IPV4_RE = rf"^({_OCTET}\.){{3}}{_OCTET}$"
+# 64 hex digits, with or without colons between pairs; the app removes the colons.
+PIN_RE = r"^([0-9A-Fa-f]{64}|([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2})$"
 
 
 def ensure_objects(config, logger) -> None:
@@ -55,16 +63,33 @@ def ensure_objects(config, logger) -> None:
             else CustomFieldTypeChoices.TYPE_TEXT
         )
         fields.append((key, label, cf_type, port_ct))
-    for key, label in DRIFT_CF_LABELS.items():
+    for key, label in {**DRIFT_CF_LABELS, **PX_DRIFT_CF_LABELS}.items():
         fields.append((key, label, CustomFieldTypeChoices.TYPE_TEXT, port_ct))
+    grouping = {}
+    for key, label in {**SLC_CHECK_SETTINGS_CF, **SLC_CHECK_RESULT_CF}.items():
+        cf_type = (
+            CustomFieldTypeChoices.TYPE_BOOLEAN
+            if key == CF_SLC_CHECK
+            else CustomFieldTypeChoices.TYPE_TEXT
+        )
+        fields.append((key, label, cf_type, device_ct))
+        grouping[key] = SLC_CHECK_GROUP
     for key, label, cf_type, ct in fields:
         cf, created = CustomField.objects.get_or_create(
-            key=key, defaults={"label": label, "type": cf_type, "grouping": "Lantronix"}
+            key=key,
+            defaults={
+                "label": label,
+                "type": cf_type,
+                "grouping": grouping.get(key, "Lantronix"),
+            },
         )
         cf.content_types.add(ct)
         if key == CF_MGMT_IP and cf.validation_regex != IPV4_RE:
             # The value goes into the Open console URL: only a dotted IPv4 address is allowed.
             cf.validation_regex = IPV4_RE
+            cf.save()
+        if key == CF_SLC_PIN and cf.validation_regex != PIN_RE:
+            cf.validation_regex = PIN_RE
             cf.save()
         if created:
             logger.info(f"Created custom field {key}")

@@ -38,6 +38,11 @@ class LantronixSSoTConfig(NautobotAppConfig):
         "metrics_stale_minutes": 15,
         # Chat: [{"format": "slack" | "teams", "secret": "<Nautobot Secret name>"}]
         "chat_webhooks": [],
+        # Direct SLC check: minutes between reads of each SLC with lx_slc_check on, the only
+        # Secrets Groups whose login it may send, and optionally the only networks it may reach.
+        "slc_check_interval_minutes": 15,
+        "slc_check_secrets_groups": [],
+        "slc_check_networks": [],
     }
 
 

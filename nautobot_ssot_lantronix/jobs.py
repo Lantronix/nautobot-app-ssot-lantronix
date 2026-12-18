@@ -9,11 +9,12 @@ import time
 from diffsync.enum import DiffSyncFlags
 from django.conf import settings
 from django.core.cache import cache
+from django.utils import timezone
 from nautobot.apps.jobs import ChoiceVar, Job, register_jobs
 from nautobot.core.utils.logging import sanitize
 from nautobot_ssot.jobs.base import DataSource
 
-from . import cables
+from . import cables, slc_checks
 from . import settings as app_settings
 from .bootstrap import ensure_objects
 from .constants import CF_DEVICE_ID, MANUFACTURER
@@ -327,7 +328,24 @@ class PercepxionChangeWatch(Job):
             )
         else:
             self.logger.info(f"No port changes on {len(current)} console server(s)")
-        return {"watched": len(current), "changed": len(moved), "unread": unread}
+        data = {"watched": len(current), "changed": len(moved), "unread": unread}
+        # Direct SLC checks compare against this port search, so they run right after it.
+        events, checks = slc_checks.run(
+            states,
+            devices,
+            timezone.now(),
+            self.logger,
+            self.user,
+            interval=slc_checks.interval_minutes(raw.get("slc_check_interval_minutes")),
+            groups=slc_checks.allowed_groups(raw.get("slc_check_secrets_groups"), self.logger),
+            networks=slc_checks.allowed_networks(raw.get("slc_check_networks"), self.logger),
+        )
+        if checks["checked"] or checks["closed"]:
+            data["slc_checks"] = checks
+        targets = chat_targets(self.logger) if events else []
+        if targets:
+            data["chat"] = chat.Poster(targets, "Nautobot", logger=self.logger).post(events)
+        return data
 
 
 # -- focused sync requests -------------------------------------------------------------------

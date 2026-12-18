@@ -57,6 +57,58 @@ def _drift(names: dict[str, str]):
     return out
 
 
+def _percepxion_drift(names: dict[str, str]):
+    """Open Percepxion drift on SLC console server ports, from their lx_px_drift field."""
+    from nautobot.dcim.models import ConsoleServerPort
+
+    from .percepxion.metrics import Drift
+
+    out = []
+    ports = ConsoleServerPort.objects.filter(
+        device__device_type__manufacturer__name=MANUFACTURER,
+        _custom_field_data__lx_px_drift__isnull=False,
+    ).select_related("device")
+    for csp in ports:
+        kind = csp._custom_field_data.get("lx_px_drift")
+        match = _PORT_NUMBER.match(csp.name)
+        if not kind or not match:
+            continue
+        device_id = (csp.device._custom_field_data or {}).get(CF_DEVICE_ID) or ""
+        out.append(
+            Drift(device_id, names.get(device_id) or csp.device.name or "", match.group(1), kind)
+        )
+    return out
+
+
+def _slc_checks(names: dict[str, str]):
+    """SLCs with the direct check on, from their lx_slc_* fields."""
+    from datetime import datetime
+
+    from nautobot.dcim.models import Device
+
+    from .percepxion.metrics import SlcCheck
+
+    out = []
+    for d in Device.objects.filter(
+        device_type__manufacturer__name=MANUFACTURER, _custom_field_data__lx_slc_check=True
+    ):
+        cf = d._custom_field_data or {}
+        device_id = cf.get(CF_DEVICE_ID) or ""
+        try:
+            last = datetime.fromisoformat(cf.get("lx_slc_last_read")).timestamp()
+        except (TypeError, ValueError):
+            last = None
+        out.append(
+            SlcCheck(
+                device_id,
+                names.get(device_id) or d.name or "",
+                cf.get("lx_slc_check_status") or "",
+                last,
+            )
+        )
+    return out
+
+
 def metric_lantronix():
     """Yield the Lantronix metric families (prometheus_client objects)."""
     from django.core.cache import cache
@@ -79,6 +131,8 @@ def metric_lantronix():
         now=time.time(),
         version=__version__,
         firmware_targets=targets if isinstance(targets, dict) else {},
+        percepxion_drift=_percepxion_drift(names),
+        slc_checks=_slc_checks(names),
     )
     for f in fams:
         cls = CounterMetricFamily if f.kind == "counter" else GaugeMetricFamily

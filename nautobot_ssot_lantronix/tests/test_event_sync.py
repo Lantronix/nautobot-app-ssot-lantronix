@@ -2,6 +2,7 @@
 nautobot-server test."""
 
 import json
+from dataclasses import replace
 from unittest import mock
 
 from django.conf import settings
@@ -19,6 +20,7 @@ from ..jobs import (
     request_sync,
     sync_requests,
 )
+from ..percepxion.client import PercepxionUnavailable
 from ..percepxion.events import sign
 from ..percepxion.telemetry import PxPortState
 from .fakes import ORG, RULES, FakeClient, cfg, device, port
@@ -81,6 +83,25 @@ class TwoUnits(FakeClient):
     def port_states(self, pxid, org=None):
         self.state_calls.append(pxid)
         return super().port_states(pxid, org)
+
+    search_error = None
+    searches = 0
+
+    def iter_ports(self):
+        self.searches += 1
+        if self.search_error:
+            raise self.search_error
+        return super().iter_ports()
+
+
+def watched(a_state="Managed", b_state="Managed"):
+    """A client whose port search shows each unit's port 1 in the given state."""
+    client = TwoUnits()
+    client.ports = [
+        replace(port(1, name="a1", hostname="sw1", model="C9300"), state=a_state),
+        replace(port(1, name="b1", pxid=B, hostname="sw1", model="C9300"), state=b_state),
+    ]
+    return client
 
 
 def patched(client):
@@ -172,29 +193,50 @@ class ChangeWatchTests(TransactionTestCase):
         return result, req
 
     def test_first_check_is_a_baseline_then_a_change_requests_that_unit(self):
-        result, req = self.watch(TwoUnits())
+        result, req = self.watch(watched())
         req.assert_not_called()
         self.assertEqual(result.result, {"watched": 2, "changed": 0, "unread": 0})
-        unplugged = TwoUnits(states={A: {1: state(1)}, B: {1: state(1, attached=False)}})
-        result, req = self.watch(unplugged)
+        # Port search keeps the old hostname on a Disconnected port: the state decides.
+        result, req = self.watch(watched(b_state="Disconnected"))
         self.assertEqual(req.call_args.args[0], {B})
         self.assertEqual(result.result["changed"], 1)
 
-    def test_unreadable_unit_is_no_change(self):
-        self.watch(TwoUnits())
-        client = TwoUnits()
-        client.state_error = {A, B}
+    def test_one_port_search_and_no_per_unit_reads(self):
+        client = watched()
+        self.watch(client)
+        self.assertEqual((client.searches, client.state_calls), (1, []))
+
+    def test_unit_missing_from_port_search_is_no_change(self):
+        self.watch(watched())
+        client = watched()
+        client.ports = client.ports[:1]
         result, req = self.watch(client)
         req.assert_not_called()
-        self.assertEqual(result.result["unread"], 2)
+        self.assertEqual(result.result["unread"], 1)
 
-    def test_only_units_in_nautobot_are_read(self):
+    def test_failed_port_search_fails_the_check_and_changes_nothing(self):
+        from nautobot.extras.choices import JobResultStatusChoices as Status
+
+        self.watch(watched())
+        failing = watched()
+        failing.search_error = PercepxionUnavailable("POST /v3/port/search returned HTTP 500")
+        with (
+            mock.patch(f"{MODULE}.app_settings.load", return_value=cfg(RULES)),
+            mock.patch(f"{MODULE}.PercepxionClient", return_value=failing),
+        ):
+            result = create_job_result_and_run_job(MODULE, "PercepxionChangeWatch")
+        self.assertEqual(result.status, Status.STATUS_FAILURE)
+        result, req = self.watch(watched())
+        req.assert_not_called()  # fingerprints survived the failed check
+
+    def test_only_units_in_nautobot_are_watched(self):
         from nautobot.dcim.models import Device
 
         Device.objects.filter(name="SLC-B").delete()
-        client = TwoUnits()
-        self.watch(client)
-        self.assertEqual(client.state_calls, [A])
+        self.watch(watched())
+        result, req = self.watch(watched(b_state="Disconnected"))
+        req.assert_not_called()
+        self.assertEqual(result.result["watched"], 1)
 
 
 class RequestSyncTests(TestCase):

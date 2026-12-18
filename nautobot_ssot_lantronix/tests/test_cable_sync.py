@@ -42,7 +42,7 @@ STATES = {
     }
 }
 PORTS = [port(n) for n in (1, 3, 4, 5, 14)]
-SEED = {1: "SLC-DVT1", 3: "firewall-01", 4: "lab-switch", 5: "emg-01", 14: "edge-switch-01"}
+SEED = {1: "slc-lab-01", 3: "firewall-01", 4: "lab-switch", 5: "emg-01", 14: "edge-switch-01"}
 
 
 def build_world():
@@ -175,7 +175,7 @@ class CableApplyTests(TestCase):
         self.assertIn("SLC-A Port-14", note)
         self.assertIn("SLC-A Port-03", note)
         self.assertIn("matched on serial", note)
-        for name in ("SLC-DVT1", "lab-switch", "firewall-01"):
+        for name in ("slc-lab-01", "lab-switch", "firewall-01"):
             dev = Device.objects.get(name=name)
             self.assertTrue(Note.objects.filter(assigned_object_id=dev.pk).exists())
         self.assertTrue(any("Created console cable SLC-A Port-03" in m for m in logs.output))

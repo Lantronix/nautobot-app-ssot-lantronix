@@ -21,7 +21,7 @@ from .diffsync.nautobot import NautobotAdapter
 from .diffsync.percepxion import PercepxionAdapter
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
 from .percepxion.sync_requests import SyncRequests
-from .percepxion.watch import changed, fingerprint
+from .percepxion.watch import changed, fingerprint, from_port_search
 from .servicenow import unavailable_reason
 
 name = "Lantronix SSoT"  # job grouping in the Nautobot UI
@@ -34,7 +34,9 @@ worker_log = logging.getLogger("nautobot_ssot_lantronix.sync")
 FOCUS_DELAY = 5  # seconds a focused sync waits for more requests to join it
 REQUEUE_DELAY = 15  # seconds before a focused sync that found another sync running tries again
 WATCH_CACHE_TTL = 24 * 60 * 60
-WATCH_KEY = "nautobot_ssot_lantronix:watch"
+# Port-search fingerprints (watch2) differ from the telemetry ones before them; a new key makes
+# the first run after an upgrade a baseline, not a sync of every console server.
+WATCH_KEY = "nautobot_ssot_lantronix:watch2"
 
 
 def _cable_choices():
@@ -219,25 +221,22 @@ class PercepxionChangeWatch(Job):
             self.logger.info("No console servers linked to Percepxion to watch")
             return {"watched": 0, "changed": 0, "unread": 0}
         org = cfg.organization_id
-        current, unread = {}, 0
         client = PercepxionClient(
             cfg.url, cfg.username, cfg.password, verify=cfg.verify, ca_bundle=cfg.ca_bundle
         )
         try:
             client.login()
-            for dev in client.iter_devices():
-                if dev.device_id not in linked or org not in dev.org_ids:
-                    continue
-                try:
-                    current[dev.device_id] = fingerprint(client.port_states(dev.device_id, org))
-                except PercepxionUnavailable:
-                    unread += 1  # keeps its last fingerprint, so it's no change
+            # One port search covers every linked console server: a few requests per watch,
+            # not one per server.
+            states = from_port_search(client.iter_ports(), linked, org)
+            current = {device_id: fingerprint(ports) for device_id, ports in states.items()}
         except AuthError:
             raise RuntimeError("Percepxion rejected the login for the configured account") from None
         except (PercepxionUnavailable, PartialData) as exc:
             raise RuntimeError(f"Percepxion read failed: {exc}") from None
         finally:
             client.logout()
+        unread = len(linked - set(current))  # not in port search: they keep their fingerprints
         previous = cache.get(WATCH_KEY) or {}
         moved = changed(previous, current)
         kept = {d: fp for d, fp in previous.items() if d in linked and d not in current}

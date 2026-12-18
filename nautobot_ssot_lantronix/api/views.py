@@ -11,13 +11,17 @@ import logging
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from nautobot.apps.api import NautobotModelViewSet
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .. import settings as app_settings
 from ..jobs import focused_job_model, request_sync, sync_requests
+from ..models import SlcCertificatePin
 from ..percepxion.events import MAX_BODY, EventRejected, parse, verify
+from ..pins import SlcCertificatePinFilterSet
+from .serializers import SlcCertificatePinSerializer
 
 log = logging.getLogger("nautobot_ssot_lantronix.events")
 
@@ -86,3 +90,11 @@ class EventsView(APIView):
             return Response(status=status.HTTP_204_NO_CONTENT)
         request_sync([event.device_id], user)
         return Response({"detail": "Sync requested."}, status=status.HTTP_202_ACCEPTED)
+
+
+class SlcCertificatePinViewSet(NautobotModelViewSet):
+    """SLC certificate pins. Nautobot applies the model's own permissions."""
+
+    queryset = SlcCertificatePin.objects.select_related("device")
+    serializer_class = SlcCertificatePinSerializer
+    filterset_class = SlcCertificatePinFilterSet

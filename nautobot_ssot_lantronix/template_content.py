@@ -11,7 +11,7 @@ import ipaddress
 
 from nautobot.apps.ui import TemplateExtension
 
-from .constants import CF_DEVICE_ID, CF_MGMT_IP, PORT_CF
+from .constants import CF_DEVICE_ID, CF_MGMT_IP, CF_SLC_CHECK, PORT_CF
 from .coverage.core import port_number
 from .coverage.orm import nautobot_ssh_base_port, synced_ssh_port
 from .sanitize import host_ip
@@ -96,6 +96,37 @@ def served_ports(user, device) -> list[dict]:
     return rows
 
 
+def pin_button(user, device) -> dict | None:
+    """Link to pin the certificate the SLC check last saw offered, for users who may add or
+    change SLC certificate pins. The form opens filled in; nothing is saved until it's sent."""
+    from urllib.parse import urlencode
+
+    from django.urls import reverse
+
+    from .models import SlcCertificatePin
+    from .slc_checks import pin_for
+
+    offered = ((device.cf or {}).get("lx_slc_cert_offered") or "").split(" from ")
+    if len(offered) != 2 or not (device.cf or {}).get(CF_SLC_CHECK):
+        return None
+    cert, host = offered
+    existing = pin_for(device)
+    if existing is None:
+        if not user.has_perm("nautobot_ssot_lantronix.add_slccertificatepin"):
+            return None
+        url = reverse("plugins:nautobot_ssot_lantronix:slccertificatepin_add")
+        query = {"device": device.pk, "cert_sha256": cert, "address": host}
+    else:
+        allowed = SlcCertificatePin.objects.restrict(user, "change").filter(pk=existing.pk)
+        if not allowed.exists():
+            return None
+        url = reverse(
+            "plugins:nautobot_ssot_lantronix:slccertificatepin_edit", kwargs={"pk": existing.pk}
+        )
+        query = {"cert_sha256": cert, "address": host}
+    return {"url": f"{url}?{urlencode(query)}", "cert": cert, "host": host}
+
+
 class DeviceConsole(TemplateExtension):
     """Open console on device pages. ``buttons`` and ``right_page`` are the hooks that work
     across the Nautobot versions the app supports."""
@@ -107,12 +138,14 @@ class DeviceConsole(TemplateExtension):
 
     def buttons(self):
         user = self._user()
-        paths = device_console_paths(user, self.context["object"]) if user else []
-        if not paths:
+        device = self.context["object"]
+        paths = device_console_paths(user, device) if user else []
+        pin = pin_button(user, device) if user else None
+        if not paths and not pin:
             return ""
         return self.render(
             TEMPLATES + "device_console_buttons.html",
-            extra_context={"paths": paths, "several": len(paths) > 1},
+            extra_context={"paths": paths, "several": len(paths) > 1, "pin": pin},
         )
 
     def right_page(self):

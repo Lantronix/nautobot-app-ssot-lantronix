@@ -49,22 +49,17 @@ DRIFT_KINDS = {
 }
 DRIFT_NOTE_PREFIX = "Lantronix SSoT, cable drift"
 
-# Direct SLC check, per SLC (device). An administrator sets the first two; the change watch
-# writes the rest. The login comes from the device's Secrets Group (REST username and password).
+# Direct SLC check, per SLC (device). The SLC check field turns it on; the change watch writes
+# the rest. The login comes from the device's Secrets Group (REST username and password) and goes
+# only where the SLC's certificate pin (models.SlcCertificatePin) allows.
 CF_SLC_CHECK = "lx_slc_check"
-CF_SLC_PIN = "lx_slc_cert_sha256"
-SLC_CHECK_SETTINGS_CF = {
-    CF_SLC_CHECK: "SLC check",
-    CF_SLC_PIN: "SLC check: certificate SHA-256",
-}
+SLC_CHECK_SETTINGS_CF = {CF_SLC_CHECK: "SLC check"}
 SLC_CHECK_RESULT_CF = {
     "lx_slc_check_status": "SLC check: result",
     "lx_slc_check_detail": "SLC check: detail",
     "lx_slc_checked": "SLC check: checked",
     "lx_slc_last_read": "SLC check: last read",
     "lx_slc_cert_offered": "SLC check: certificate offered",
-    # "<pin>@<address>": the address the pin was first read at. Clear it to accept a new one.
-    "lx_slc_pin_bound": "SLC check: pinned for",
 }
 SLC_CHECK_GROUP = "Lantronix SLC check"
 # Percepxion drift on a console server port: Percepxion's state against the SLC's own report.

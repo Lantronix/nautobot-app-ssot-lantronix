@@ -1,7 +1,9 @@
 """Direct SLC checks, run by the change watch after its Percepxion port search.
 
-An SLC is checked when its ``lx_slc_check`` custom field is on. Each due SLC is read at most once
-per check interval: one login, one port read, one logout (``percepxion.slccheck``). Its ports
+An SLC is checked when its ``lx_slc_check`` custom field is on. A login is sent only to an SLC
+with an SLC certificate pin (``models.SlcCertificatePin``), only at the pin's address, and only
+after the SLC offers the pinned certificate. Each due SLC is read at most once per check
+interval: one login, one port read, one logout (``percepxion.slccheck``). Its ports
 are compared with the port search the watch just made, and a difference seen on two checks in a
 row sets the port's Percepxion drift fields, with a note on the SLC.
 
@@ -21,7 +23,6 @@ from .constants import (
     CF_DEVICE_ID,
     CF_MGMT_IP,
     CF_SLC_CHECK,
-    CF_SLC_PIN,
     MANUFACTURER,
     PX_DRIFT_CF_LABELS,
     PX_DRIFT_KINDS,
@@ -75,6 +76,25 @@ def address(device) -> str:
     if device.primary_ip:
         return str(device.primary_ip.host)
     return (device._custom_field_data or {}).get(CF_MGMT_IP) or ""
+
+
+def pin_for(device):
+    """The device's SLC certificate pin, or None."""
+    from django.core.exceptions import ObjectDoesNotExist
+
+    try:
+        return device.lx_slc_pin
+    except ObjectDoesNotExist:
+        return None
+
+
+def same_address(a: str, b: str) -> bool:
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address((a or "").strip()) == ipaddress.ip_address((b or "").strip())
+    except ValueError:
+        return False
 
 
 def login_for(device, allowed_groups=()) -> tuple[str, str, float | None]:
@@ -169,7 +189,7 @@ def run(
         Device.objects.filter(
             device_type__manufacturer__name=MANUFACTURER,
             **{f"_custom_field_data__{CF_DEVICE_ID}__isnull": False},
-        ).select_related("primary_ip4", "primary_ip6", "secrets_group")
+        ).select_related("primary_ip4", "primary_ip6", "secrets_group", "lx_slc_pin")
     )
     events: list = []
     on = [d for d in slcs if (d._custom_field_data or {}).get(CF_SLC_CHECK) is True]
@@ -195,9 +215,9 @@ def run(
                 "nothing to compare, so the SLC wasn't read",
             )
             continue
-        raw_pin = cf.get(CF_SLC_PIN) or ""
+        pin_obj = pin_for(d)
         try:
-            pin = slccheck.normalize_pin(raw_pin) if raw_pin else ""
+            pin = slccheck.normalize_pin(pin_obj.cert_sha256) if pin_obj else ""
         except ValueError as exc:
             _record(d, now, check_status="awaiting_pin", check_detail=str(exc))
             continue
@@ -213,10 +233,9 @@ def run(
                 else "slc_check_networks in the app settings isn't valid; nothing was contacted",
             )
             continue
-        bound_pin, _, bound_address = (cf.get("lx_slc_pin_bound") or "").partition("@")
-        if not pin or (bound_pin == pin and bound_address != host):
-            # No pin, or the pin was read at another address and whoever changed the address
-            # may now hold it: read only the certificate offered there; no login is sent.
+        if not pin or not same_address(pin_obj.address, host):
+            # No pin, or the device's address isn't the pin's: whoever changed the address may
+            # hold the new one. Read only the certificate offered there; no login is sent.
             jobs[("offer", d.pk)] = partial(offered, host, networks=networks)
             continue
         try:
@@ -242,22 +261,21 @@ def run(
         host = address(d)
         shown = f"{slccheck.pin_display(offered_pin)} from {host}" if offered_pin else ""
         if read is None:
-            cf = d._custom_field_data or {}
-            if cf.get(CF_SLC_PIN):
-                was = (cf.get("lx_slc_pin_bound") or "").partition("@")[2] or "unknown"
+            pin_obj = pin_for(d)
+            if pin_obj is not None:
                 status = "address_changed"
                 detail = (
-                    f"The SLC's address is {host or 'unknown'}, not {was} where its certificate "
-                    "was pinned. No login sent. Compare the offered certificate, then clear "
-                    "'SLC check: pinned for' to accept this address"
+                    f"The SLC's address is {host or 'unknown'}, not {pin_obj.address}, the "
+                    "address in its certificate pin. No login sent. Compare the offered "
+                    "certificate, then update the pin's address and certificate"
                 )
             elif isinstance(offer, slccheck.SlcError):
                 status, detail = offer.status, str(offer)
             else:
                 status = "awaiting_pin"
                 detail = (
-                    "Compare the offered certificate with the SLC's own, then copy it to the "
-                    "certificate field"
+                    "Compare the offered certificate with the SLC's own, then add an SLC "
+                    "certificate pin for it"
                 )
             _record(d, now, check_status=status, check_detail=detail, cert_offered=shown)
             log = logger.warning if status == "address_changed" else logger.info
@@ -295,8 +313,6 @@ def run(
             check_detail=" ".join([detail + "."] + [w + "." for w in warnings])[:500],
             last_read=now.isoformat(timespec="seconds"),
             cert_offered="",
-            # The pinned certificate answered here: this address is now the pin's.
-            pin_bound=f"{slccheck.normalize_pin(d._custom_field_data[CF_SLC_PIN])}@{host}",
         )
         logger.info(
             f"SLC check {d.name}: signed in as {logins[d.pk][0]}, read {len(read.ports)} ports, "

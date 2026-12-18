@@ -14,7 +14,7 @@ OFFERED = "cd" * 32
 CHECKS = "nautobot_ssot_lantronix.slc_checks.slccheck"
 
 
-class SlcCheckTests(_WatchWorld):
+class _SlcWorld(_WatchWorld):
     def setUp(self):
         super().setUp()
         from django.conf import settings
@@ -74,8 +74,19 @@ class SlcCheckTests(_WatchWorld):
             )
         self.slc = Device.objects.get(name="SLC-A")
         self.slc.secrets_group = group
-        self.slc._custom_field_data.update(lx_slc_check=True, lx_slc_cert_sha256=PIN)
+        self.slc._custom_field_data.update(lx_slc_check=True, lx_mgmt_ip="192.0.2.10")
         self.slc.validated_save()
+        self.pin = self.make_pin(PIN)
+
+    def make_pin(self, cert, host=None):
+        from ..models import SlcCertificatePin
+        from ..slc_checks import address
+
+        pin = SlcCertificatePin(
+            device=self.slc, cert_sha256=cert, address=host or address(self.slc)
+        )
+        pin.validated_save()
+        return pin
 
     def read(self, host, pin, username, password, networks=()):
         self.reads.append((host, pin, username, password))
@@ -111,6 +122,8 @@ class SlcCheckTests(_WatchWorld):
     def titles(self):
         return [p["blocks"][0]["text"]["text"] for p in self.posts]
 
+
+class SlcCheckTests(_SlcWorld):
     def test_agreement_reads_once_with_the_secrets_group_login(self):
         from nautobot.extras.models import ObjectChange
 
@@ -147,8 +160,7 @@ class SlcCheckTests(_WatchWorld):
         self.assertEqual(len(self.reads), 1)
 
     def test_no_pin_reads_only_the_certificate(self):
-        self.slc._custom_field_data["lx_slc_cert_sha256"] = ""
-        self.slc.validated_save()
+        self.pin.delete()
         self.check()
         self.assertEqual(self.reads, [])
         self.assertEqual(self.cf("lx_slc_check_status"), "awaiting_pin")
@@ -159,8 +171,7 @@ class SlcCheckTests(_WatchWorld):
 
         self.check()
         self.assertEqual(len(self.reads), 1)
-        bound = self.cf("lx_slc_pin_bound")
-        self.assertTrue(bound.startswith(PIN + "@"))
+        # Someone who can edit the device, but not pins, changes its address.
         cf = dict(Device.objects.get(pk=self.slc.pk)._custom_field_data)
         cf["lx_mgmt_ip"] = "192.0.2.99"
         Device.objects.filter(pk=self.slc.pk).update(_custom_field_data=cf)
@@ -169,12 +180,41 @@ class SlcCheckTests(_WatchWorld):
         self.assertEqual(self.offers, ["192.0.2.99"])
         self.assertEqual(self.cf("lx_slc_check_status"), "address_changed")
         self.assertTrue(self.cf("lx_slc_cert_offered").endswith("from 192.0.2.99"))
-        # An administrator who can edit the device accepts the new address.
-        self.slc._custom_field_data["lx_slc_pin_bound"] = ""
-        self.slc.validated_save()
+        # Someone allowed to change pins accepts the new address.
+        self.pin.address = "192.0.2.99"
+        self.pin.validated_save()
         self.check()
         self.assertEqual(self.reads[-1][0], "192.0.2.99")
-        self.assertEqual(self.cf("lx_slc_pin_bound"), f"{PIN}@192.0.2.99")
+        self.assertEqual(self.cf("lx_slc_check_status"), "ok")
+
+    def test_the_device_has_no_pin_field(self):
+        from nautobot.extras.models import CustomField
+
+        self.assertFalse(
+            CustomField.objects.filter(key__in=["lx_slc_cert_sha256", "lx_slc_pin_bound"])
+        )
+        self.slc._custom_field_data["lx_slc_cert_sha256"] = OFFERED
+        self.slc.validated_save()
+        self.check()
+        self.assertEqual(self.reads[-1][1], PIN)
+
+    def test_pin_validation(self):
+        from django.core.exceptions import ValidationError
+
+        self.pin.delete()
+        colon = ":".join(["AB"] * 32)
+        self.assertEqual(self.make_pin(colon).cert_sha256, PIN)
+        self.slc.lx_slc_pin.delete()
+        self.slc.refresh_from_db()
+        for cert, host, field in (
+            ("abc", None, "cert_sha256"),
+            (PIN, "127.0.0.1", "address"),
+            (PIN, "198.51.100.7", "address"),  # outside slc_check_networks
+            (PIN, "not-an-ip", "address"),
+        ):
+            with self.subTest(cert=cert, host=host), self.assertRaises(ValidationError) as ctx:
+                self.make_pin(cert, host)
+            self.assertIn(field, ctx.exception.message_dict)
 
     def test_pin_mismatch_records_the_offered_certificate(self):
         self.read_error = SlcError("pin_mismatch", "The SLC's certificate doesn't match the pin")
@@ -236,3 +276,82 @@ class SlcCheckTests(_WatchWorld):
         )
         up = fams["lantronix_slc_check_up"].samples
         self.assertEqual([(s.labels["device_id"], s.value) for s in up], [(A, 1.0)])
+
+
+class SlcPinPermissionTests(_SlcWorld):
+    """Editing a device doesn't let anyone pin, re-pin or move a pin: the model has its own
+    permissions, applied by Nautobot's views and REST API."""
+
+    URL = "/api/plugins/ssot-lantronix/slc-certificate-pins/"
+
+    def make_user(self, name, actions_by_model):
+        from django.contrib.auth import get_user_model
+        from django.contrib.contenttypes.models import ContentType
+        from nautobot.users.models import ObjectPermission
+
+        user = get_user_model().objects.create(username=name)
+        for model, actions in actions_by_model.items():
+            perm = ObjectPermission.objects.create(name=f"{name} {model.__name__}", actions=actions)
+            perm.object_types.add(ContentType.objects.get_for_model(model))
+            perm.users.add(user)
+        self.client.force_login(user)
+        return {"HTTP_ACCEPT": "application/json"}
+
+    def test_a_device_editor_cant_pin_or_move_a_pin(self):
+        from nautobot.dcim.models import Device
+
+        from ..models import SlcCertificatePin
+
+        auth = self.make_user("editor", {Device: ["view", "change"]})
+        body = {"device": str(self.slc.pk), "cert_sha256": OFFERED, "address": "192.0.2.99"}
+        self.pin.delete()
+        # The token works: the editor may change the device itself.
+        r = self.client.patch(
+            f"/api/dcim/devices/{self.slc.pk}/",
+            {"comments": "edited"},
+            content_type="application/json",
+            **auth,
+        )
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.client.post(self.URL, body, content_type="application/json", **auth)
+        self.assertEqual(r.status_code, 403, r.content)
+        self.pin = self.make_pin(PIN)
+        r = self.client.patch(
+            f"{self.URL}{self.pin.pk}/",
+            {"address": "192.0.2.99"},
+            content_type="application/json",
+            **auth,
+        )
+        self.assertIn(r.status_code, (403, 404))
+        r = self.client.get(
+            f"/plugins/ssot-lantronix/slc-certificate-pins/{self.pin.pk}/edit/", **auth
+        )
+        self.assertIn(r.status_code, (302, 403, 404))
+        self.pin.refresh_from_db()
+        self.assertEqual((self.pin.cert_sha256, str(self.pin.address)), (PIN, self.pin.address))
+        self.assertEqual(SlcCertificatePin.objects.count(), 1)
+
+    def test_a_pin_admin_pins_in_the_colon_form_and_it_is_change_logged(self):
+        from nautobot.dcim.models import Device
+        from nautobot.extras.models import ObjectChange
+
+        from ..models import SlcCertificatePin
+
+        # Choosing the SLC needs view on devices, as for any related object in Nautobot.
+        auth = self.make_user(
+            "pinner", {SlcCertificatePin: ["view", "add", "change"], Device: ["view"]}
+        )
+        self.pin.delete()
+        colon = ":".join(["CD"] * 32)
+        body = {"device": str(self.slc.pk), "cert_sha256": colon, "address": "192.0.2.99"}
+        r = self.client.post(self.URL, body, content_type="application/json", **auth)
+        self.assertEqual(r.status_code, 201, r.content)
+        listed = self.client.get(self.URL, **auth)
+        self.assertEqual(listed.json()["count"], 1)
+        pin = SlcCertificatePin.objects.get(device=self.slc)
+        self.assertEqual((pin.cert_sha256, pin.address), (OFFERED, "192.0.2.99"))
+        self.assertTrue(ObjectChange.objects.filter(changed_object_id=pin.pk))
+        r = self.client.post(
+            self.URL, {**body, "address": "127.0.0.1"}, content_type="application/json", **auth
+        )
+        self.assertEqual(r.status_code, 400)

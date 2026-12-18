@@ -10,7 +10,6 @@ from .constants import (
     CF_FIRMWARE,
     CF_MGMT_IP,
     CF_SLC_CHECK,
-    CF_SLC_PIN,
     DRIFT_CF_LABELS,
     MANUFACTURER,
     NETWORK_DRIVER,
@@ -26,8 +25,6 @@ from .constants import (
 LINK_NAME = "Lantronix: Open console"
 _OCTET = r"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 IPV4_RE = rf"^({_OCTET}\.){{3}}{_OCTET}$"
-# 64 hex digits, with or without colons between pairs; the app removes the colons.
-PIN_RE = r"^([0-9A-Fa-f]{64}|([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2})$"
 
 
 def ensure_objects(config, logger) -> None:
@@ -87,9 +84,6 @@ def ensure_objects(config, logger) -> None:
         if key == CF_MGMT_IP and cf.validation_regex != IPV4_RE:
             # The value goes into the Open console URL: only a dotted IPv4 address is allowed.
             cf.validation_regex = IPV4_RE
-            cf.save()
-        if key == CF_SLC_PIN and cf.validation_regex != PIN_RE:
-            cf.validation_regex = PIN_RE
             cf.save()
         if created:
             logger.info(f"Created custom field {key}")

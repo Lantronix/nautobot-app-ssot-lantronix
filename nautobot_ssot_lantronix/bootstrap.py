@@ -9,6 +9,7 @@ from .constants import (
     CF_DEVICE_ID,
     CF_FIRMWARE,
     CF_MGMT_IP,
+    CF_NO_SIGNAL_SINCE,
     MANUFACTURER,
     NETWORK_DRIVER,
     PLATFORM_NAME,
@@ -46,6 +47,7 @@ def ensure_objects(config, logger) -> None:
         (CF_DEVICE_ID, "Percepxion device ID", CustomFieldTypeChoices.TYPE_TEXT, device_ct),
         (CF_MGMT_IP, "Percepxion management IP", CustomFieldTypeChoices.TYPE_TEXT, device_ct),
         (CF_FIRMWARE, "Firmware version", CustomFieldTypeChoices.TYPE_TEXT, device_ct),
+        (CF_NO_SIGNAL_SINCE, "No signal since", CustomFieldTypeChoices.TYPE_TEXT, port_ct),
     ]
     for key, label in PORT_CF_LABELS.items():
         cf_type = (

@@ -1,5 +1,7 @@
 """Settings loading. Pure pytest."""
 
+from datetime import timedelta
+
 import pytest
 
 from nautobot_ssot_lantronix.settings import ConfigError, load, manage_cables_setting
@@ -78,6 +80,26 @@ def test_manage_cables_is_off_by_default():
 )
 def test_manage_cables_from_app_settings_or_environment(app, env, expected):
     assert load(app, {**ENV, "PERCEPXION_MANAGE_CABLES": env}).manage_cables is expected
+
+
+@pytest.mark.parametrize(
+    ("app", "env", "expected"),
+    [
+        ({}, "", timedelta(0)),
+        ({"cable_no_signal_after": 0}, "2d", timedelta(0)),  # the app setting wins
+        ({"cable_no_signal_after": "1d 6h"}, "", timedelta(days=1, hours=6)),
+        ({}, "15m", timedelta(minutes=15)),
+        ({}, "never", None),
+    ],
+)
+def test_cable_no_signal_after_from_app_settings_or_environment(app, env, expected):
+    cfg = load(app, {**ENV, "PERCEPXION_CABLE_NO_SIGNAL_AFTER": env})
+    assert cfg.cable_no_signal_after == expected
+
+
+def test_cable_no_signal_after_must_say_its_unit():
+    with pytest.raises(ConfigError, match="cable_no_signal_after"):
+        load({"cable_no_signal_after": "15"}, ENV)
 
 
 SECRET = "w" * 40

@@ -4,6 +4,14 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Added
+
+- `cable_no_signal_after` (or `PERCEPXION_CABLE_NO_SIGNAL_AFTER`) sets how long `manage_cables` keeps a cable after its port loses signal: `"0"`, `"never"`, or days, hours and minutes such as `"2d"`, `"4h"`, `"15m"` or `"1d 6h"`. A device that is powered off looks the same to the SLC as a cable that was pulled, so a wait keeps cables through maintenance and power cuts. The default, `"0"`, removes the cable at the next run, as before. While a cable is kept, the job log lists the port as `cabled_no_signal` and the port's new **No signal since** custom field holds the time.
+
+### Fixed
+
+- A device matched on name only that moves to a free port is updated in one run instead of two, when its serial in Nautobot doesn't contradict the one it reports.
+
 ## [0.8.0] - 2026-11-24
 
 ### Added

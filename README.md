@@ -125,6 +125,7 @@ PLUGINS_CONFIG = {
         "model_rules": {},                 # see Device models
         # "adoption_locations": ["Main Site"],  # where existing devices may be adopted
         # "manage_cables": True,           # console cables follow the SLC (see Console cables)
+        # "cable_no_signal_after": "2d",   # keep a cable this long after its port loses signal
         # "webhook_secrets": [...],        # or PERCEPXION_WEBHOOK_SECRETS (see Syncing on change)
         # "sync_user": "percepxion-sync",  # or PERCEPXION_SYNC_USER
     },
@@ -169,11 +170,21 @@ With `"manage_cables": True` in the app's settings (or `PERCEPXION_MANAGE_CABLES
 
 The rules are narrow on purpose:
 
-- A port's cable is removed only when the SLC reports the port **Disconnected**. A port that is Identifying, Unidentified or Authenticating keeps its cable.
-- A cable is created only when the SLC reports an attached device whose serial matches exactly one Nautobot device in the SLCs' locations, narrowed by `adoption_locations` (or, with no serial match, whose name matches exactly one such device, ignoring case), and that device has one console port, or exactly one named Console. A name-only match fills free ports only.
+- A port's cable is removed when the SLC has reported the port **Disconnected** for the time in `cable_no_signal_after` (see below). A port that is Identifying, Unidentified or Authenticating keeps its cable.
+- A cable is created only when the SLC reports an attached device whose serial matches exactly one Nautobot device in the SLCs' locations, narrowed by `adoption_locations` (or, with no serial match, whose name matches exactly one such device, ignoring case), and that device has one console port, or exactly one named Console. A name-only match never replaces another device's cable, and moves the device's own cable to a free port only when the serials don't contradict each other.
 - A device that turns up on a different SLC port moves once its old port reports Disconnected: its old cable goes and a new one is drawn. The serial and hostname are the attached device's own claim, so a report alone never pulls a cable off a port that still has something plugged in.
 - Cables that end on anything other than a console port, such as a patch panel's front port, are never touched, on either end. The job log reports them.
 - Ports the telemetry view didn't report this run are left as they are.
+
+`cable_no_signal_after` (or `PERCEPXION_CABLE_NO_SIGNAL_AFTER` in the environment) sets how long a cable stays in Nautobot after its port loses signal. A device that is powered off looks the same to the SLC as a cable that was pulled, so choose the wait that suits your site:
+
+| Value | What happens |
+|---|---|
+| `"0"` (default) | The cable is removed at the next run. Nautobot always shows what is connected now, and a device that is powered off has no cable until it is back. |
+| `"15m"`, `"4h"`, `"2d"`, `"1d 6h"` | The cable stays for that long. If the signal comes back first, nothing changes. |
+| `"never"` | The cable stays until you delete it, or the SLC reports a different device on the port or the same device on another port. |
+
+The wait starts at the first run that sees no signal, and the cable is removed at the first run after it ends, so the job's schedule sets how exact it is. While a cable is kept, the port's **No signal since** field holds the time and the job log lists the port as `cabled_no_signal`. A device that moves to another port doesn't wait: once the new port identifies it, the same run updates both ports.
 
 New cables have status Connected, the label "Observed by SLC discovery" and the tag `lantronix-discovered`. Each change adds a note to the attached device naming the SLC port and the reason, and the job log lists every change and every port it left alone with why. All cable changes in a run are written in one transaction and appear in Nautobot's change log under the job. A dry run logs the plan and writes nothing; because the devices aren't written either, a dry run plans only for SLCs already in Nautobot.
 

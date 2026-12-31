@@ -238,7 +238,7 @@ To turn the read off, set `"read_port_config": False` in the app's settings, or 
 
 ## Console coverage gate
 
-The **AOOB console coverage gate** job reports, for the devices you choose, which ones have a ready console path: a console cable in Nautobot to a port on a synced SLC, with that port in a ready state (Managed or Identified by default). Run it before a change, and stop the change when any device has no way back.
+The **AOOB console coverage gate** job reports, for the devices you choose, which ones have a ready console path: a console cable in Nautobot to a port on a synced SLC, with that port in a ready state (Managed or Identified by default). Those states come from serial discovery, which needs SLC 9000 firmware 9.8.0.0 or later. Run it before a change, and stop the change when any device has no way back.
 
 The `oob_coverage_gate` role in the [lantronix.oob](https://github.com/Lantronix/ansible-collection-oob) Ansible collection runs this job by name and fails the play when a device isn't covered.
 

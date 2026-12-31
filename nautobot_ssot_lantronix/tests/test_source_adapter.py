@@ -152,7 +152,7 @@ def test_leftover_port_shows_nothing_attached_despite_port_search_facts():
 
 def test_identifying_port_has_state_only():
     p = get_port(fixture_slc(), 3)
-    assert (p.state, p.attached, p.attached_model) == ("Identifying", False, "")
+    assert (p.state, p.attached, p.attached_model) == ("Unidentified", False, "")
 
 
 def test_ports_are_children_of_their_device():

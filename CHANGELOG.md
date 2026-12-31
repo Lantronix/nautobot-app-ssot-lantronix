@@ -10,6 +10,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ### Fixed
 
+- A port the SLC can't identify, which is normal for servers and PDUs, alternates between `Identifying` and `Unidentified` for as long as it stays cabled. Both are now stored as `Unidentified`, so it no longer fills the change log or makes the change watch sync the SLC over and over.
 - A device matched on name only that moves to a free port is updated in one run instead of two, when its serial in Nautobot doesn't contradict the one it reports.
 
 ## [0.8.0] - 2026-11-24

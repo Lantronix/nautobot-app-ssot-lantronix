@@ -152,7 +152,7 @@ def test_leftover_port_shows_nothing_attached_despite_port_search_facts():
 
 def test_identifying_port_has_state_only():
     p = get_port(fixture_slc(), 3)
-    assert (p.state, p.attached, p.attached_model) == ("Identifying", False, "")
+    assert (p.state, p.attached, p.attached_model) == ("Unidentified", False, "")
 
 
 def test_ports_are_children_of_their_device():
@@ -175,6 +175,13 @@ def test_telemetry_failure_leaves_that_devices_ports_out(caplog):
     assert a.get(LantronixDevice, {"percepxion_device_id": "dev-0001"})
     assert a.get_all(LantronixConsolePort) == []
     assert "Port state unavailable for dev-0001" in caplog.text
+
+
+def test_a_device_without_port_telemetry_is_named_in_the_log(caplog):
+    with caplog.at_level(logging.WARNING):
+        load(FakeClient([device()], [port(1)], states={}), RULES)
+    assert "no port telemetry for dev-0001" in caplog.text
+    assert "Turn on telemetry" in caplog.text
 
 
 @pytest.mark.parametrize("bad", ["SLC A", "x" * 200, "<script>"])

@@ -34,6 +34,10 @@ PORT_CF_LABELS = {
     "lx_ssh_port": "Console SSH port",
 }
 
+# Console server port custom field: when a sync first saw the port cabled with no signal (ISO
+# 8601). Written by cable management, not part of the diff.
+CF_NO_SIGNAL_SINCE = "lx_no_signal_since"
+
 LABEL_MAX = 64
 DESCRIPTION_MAX = 200
 FACT_MAX = 100

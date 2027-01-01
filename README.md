@@ -124,6 +124,7 @@ PLUGINS_CONFIG = {
         # "read_port_config": False,       # don't read each port's SSH port (see Open console)
         "model_rules": {},                 # see Device models
         # "identify_models": False,        # don't run show sysconfig (see Device models)
+        # "taa_models": True,              # your SLC 8000 units are the TAA version
         # "adoption_locations": ["Main Site"],  # where existing devices may be adopted
         # "manage_cables": True,           # console cables follow the SLC (see Console cables)
         # "cable_no_signal_after": "2d",   # keep a cable this long after its port loses signal
@@ -143,9 +144,13 @@ Each run logs in to Percepxion, reads, then revokes its refresh token and closes
 
 ### Device models
 
-Percepxion reports an SLC 9000's model as its total number of serial ports and doesn't report the Ethernet switch module or the power supply type, so several SLC 9000 SKUs look the same in Percepxion. The job picks the device type from `show sysconfig` output stored in Percepxion, which names the exact model and power supply type, then from `model_rules`, then from a single device type that matches the port counts.
+Percepxion reports an SLC's model as its total number of serial ports. It doesn't report the power supplies, an SLC 9000's Ethernet switch module or whether an SLC 8000 has copper or SFP network ports, so several SLC 9000 and SLC 8000 SKUs look the same in Percepxion. The job picks the device type from `show sysconfig` output stored in Percepxion, which has the exact model of an SLC 9000, and the power supplies, modules and network ports of an SLC 8000, then from `model_rules`, then from a single device type that matches the port counts.
 
-When none of these settles an SLC 9000, a full sync has Percepxion run `show sysconfig` on it, waits up to 90 seconds and creates the device in the same run. An answer that comes later is used by the next sync. `show sysconfig` is a read-only command and the only one the app can start. It goes only to units that are Connected and not settled another way, at most once a day each, as one Percepxion job for all of them; a dry run or a focused sync never sends it. The **tenant_user** role is enough. To turn it off, set `"identify_models": False` (`PERCEPXION_IDENTIFY_MODELS=false`).
+When none of these settles an SLC, a full sync has Percepxion run `show sysconfig` on it, waits up to 90 seconds and creates the device in the same run. An answer that comes later is used by the next sync. `show sysconfig` is a read-only command and the only one the app can start. It goes only to units that are Connected and not settled another way, at most once a day each, as one Percepxion job for all of them; a dry run or a focused sync never sends it. The **tenant_user** role is enough. To turn it off, set `"identify_models": False` (`PERCEPXION_IDENTIFY_MODELS=false`).
+
+An **SLC 8000** doesn't report whether it's the standard or the TAA version, which are the same hardware. The job uses the standard type (ending in S). Set `"taa_models": True` (`PERCEPXION_TAA_MODELS=true`) if you buy TAA units (ending in G). An Ethernet switch module is an add-on and isn't part of the device type.
+
+An **EMG**'s model number in Percepxion already names its port and radio modules, so its type needs no command. The type is the order code the unit was sold under: Wi-Fi and the dial-up modem on an EMG 8500, and an Ethernet switch module on any EMG, are add-ons that don't change it. Every EMG 7500 is a cellular model, also when the unit doesn't detect its modem. An APAC LTE module is reported like any other LTE module, so an APAC unit gets the standard LTE type; change it in Nautobot.
 
 A rule maps `MODEL|RJ45|USB` to a device type, for fleets that buy one variant:
 
@@ -153,7 +158,7 @@ A rule maps `MODEL|RJ45|USB` to a device type, for fleets that buy one variant:
 "model_rules": {"SLC9016|16|0": "lantronix-slc9016-16e"}
 ```
 
-A device the job can't resolve isn't created; the job log names it, what it's waiting for and the candidate types. EMG units resolve from Percepxion data alone.
+A device the job can't resolve isn't created; the job log names it, what it's waiting for and the candidate types. A combination of modules that isn't sold as one model, such as 32 RJ45 and 16 USB ports on an SLC 8000, has no device type, so the job skips that unit and names it in the log.
 
 ### What the job changes in Nautobot
 
@@ -230,7 +235,7 @@ Focused syncs run as `sync_user`, or as the user who scheduled the change watch.
 
 ## Direct SLC check
 
-Percepxion's view of a port can differ from the SLC's own, for example after an interruption in the SLC's connection to Percepxion. Where Nautobot can reach an SLC over HTTPS, the **Percepxion change watch** can read the SLC's port list from the SLC itself and compare it with Percepxion's. It's off until you turn on **SLC check** (`lx_slc_check`) on the SLC's device, in the **Lantronix SLC check** custom field group.
+Percepxion's view of a port can differ from the SLC's own, for example after an interruption in the SLC's connection to Percepxion. Where Nautobot can reach an SLC over HTTPS, the **Percepxion change watch** can read the SLC's port list from the SLC itself and compare it with Percepxion's. This is for the SLC 9000: the SLC 8000 and EMG have no port list in their API. It's off until you turn on **SLC check** (`lx_slc_check`) on the SLC's device, in the **Lantronix SLC check** custom field group.
 
 **The login.** The SLC has no read-only right. The least that can read ports is a local user with only the **Device Port Operations** (`do`) right and its data, listen and clear ports set to an unused port such as U1, so it can't open, watch or clear any device console. On each SLC's CLI:
 
@@ -240,7 +245,7 @@ set localusers add portcheck group default permissions do dataports U1 listenpor
 
 Put the login in a Secrets Group with access type **REST** and secret types **Username** and **Password**, name that group in `slc_check_secrets_groups`, and assign it to the SLC's device. The check sends no login from any group not named there, because anyone who can edit a device can assign it a Secrets Group. Set `slc_check_networks` to your SLCs' management networks: a check never connects anywhere else, whatever a device's address is changed to, and with it unset no SLC is contacted. Loopback, link-local, multicast and reserved addresses are always refused. The app reads the Secrets at check time and stores nothing. After each read the check reports, as a warning, any right or device port the SLC says the login has beyond that, and warns once the password Secret was last changed more than 90 days ago (edit the Secret when you rotate the password). Use a local SLC user: directory logins (TACACS+, RADIUS, LDAP) aren't supported for this check yet.
 
-**The certificate pin.** The check sends a login only to an SLC with an **SLC certificate pin** (**Apps > Lantronix SSoT > SLC certificate pins**, or `/api/plugins/ssot-lantronix/slc-certificate-pins/`). A pin holds the SHA-256 fingerprint of the SLC's certificate (64 hex digits, colons allowed) and the one address the login may go to. The comparison happens in the TLS handshake: no login is sent to an SLC whose certificate doesn't match. Without a pin, a check reads only the certificate the SLC offers, sends nothing else, and records that fingerprint and its address, shown on the device page under **SLC check: certificate offered**. Only the check writes that record, so a device editor can't plant a fingerprint for someone to pin. Compare it with your own record of the certificate (for example `openssl x509 -noout -fingerprint -sha256 -in slc.pem`) before you pin it; the device page's **Pin offered certificate** button opens the pin form filled in with both. If the SLC's address changes (its primary IP or `lx_mgmt_ip`), the check sends no login, records what the new address offers, reports `address_changed` and waits until someone updates the pin. A replaced certificate stops the check the same way. Pin changes are in Nautobot's change log.
+**The certificate pin.** The check sends a login only to an SLC with an **SLC certificate pin** (**Apps > Lantronix SSoT > SLC certificate pins**, or `/api/plugins/ssot-lantronix/slc-certificate-pins/`). A pin holds the SHA-256 fingerprint of the SLC's certificate (64 hex digits, colons allowed) and the one address the login may go to. The comparison happens in the TLS handshake: no login is sent to an SLC whose certificate doesn't match. Give each SLC a certificate of its own first: a fingerprint identifies one SLC only when no other SLC has that certificate, which isn't so for the one it ships with. Without a pin, a check reads only the certificate the SLC offers, sends nothing else, and records that fingerprint and its address, shown on the device page under **SLC check: certificate offered**. Only the check writes that record, so a device editor can't plant a fingerprint for someone to pin. Compare it with your own record of the certificate (for example `openssl x509 -noout -fingerprint -sha256 -in slc.pem`) before you pin it; the device page's **Pin offered certificate** button opens the pin form filled in with both. If the SLC's address changes (its primary IP or `lx_mgmt_ip`), the check sends no login, records what the new address offers, reports `address_changed` and waits until someone updates the pin. A replaced certificate stops the check the same way. Pin changes are in Nautobot's change log.
 
 **Who can do what.** Pins have their own permissions (add, change and delete on SLC certificate pins), separate from devices. Someone who can edit an SLC's device can turn the check on, change the device's address and choose among the Secrets Groups in `slc_check_secrets_groups`, but can't send the login anywhere the pin doesn't name. Grant pin permissions only to people who may decide where the SLC login goes; choosing the SLC in the pin form also needs view permission on devices.
 

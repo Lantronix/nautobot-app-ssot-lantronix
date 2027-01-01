@@ -59,6 +59,7 @@ class PercepxionAdapter(Adapter):
             config.organization_id,
             job.logger,
             ask=config.identify_models and focus is None and not getattr(job, "dryrun", False),
+            taa=config.taa_models,
         )
 
     # -- device type ---------------------------------------------------------------------------

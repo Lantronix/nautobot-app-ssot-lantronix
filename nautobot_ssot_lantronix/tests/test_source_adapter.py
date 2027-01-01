@@ -72,6 +72,22 @@ def test_an_ambiguous_unit_is_asked_for_its_model_in_the_same_run():
     assert dev.device_type_slug == "lantronix-slc9016-16u-16e"
 
 
+@pytest.mark.parametrize(("taa", "version"), [(False, "s"), (True, "g")])
+def test_a_connected_slc8000_is_asked_and_gets_its_exact_type(taa, version):
+    from dataclasses import replace
+
+    client = FakeClient([connected(model="SLC8032", rj45=32)], [])
+    client.answers = {
+        "dev-0001": "Model: SLC8032   Power Supply: AC, 2 power supplies\\n"
+        "I/O Module Type(s): RJ45-16, RJ45-16, \\nNIC Board Type: N/A\\n"
+    }
+    adapter = PercepxionAdapter(job=Job(), config=replace(cfg(), taa_models=taa), client=client)
+    adapter.load()
+    dev = adapter.get(LantronixDevice, {"percepxion_device_id": "dev-0001"})
+    assert client.asked == ["dev-0001"]
+    assert dev.device_type_slug == f"lantronix-slc80322201{version}"
+
+
 def test_settled_units_are_not_asked():
     client = FakeClient([connected()], [])
     load(client, RULES)

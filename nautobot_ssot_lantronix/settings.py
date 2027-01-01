@@ -13,7 +13,7 @@ from datetime import timedelta
 
 from .percepxion.cabling import parse_remove_after
 from .percepxion.events import usable_secrets
-from .percepxion.resolver import SLC9000_SLUGS
+from .percepxion.resolver import RULE_SLUGS
 
 ENV = {
     "url": "PERCEPXION_URL",
@@ -44,7 +44,9 @@ class SourceConfig:
     read_port_config: bool = True
     # Have Percepxion run `show sysconfig` on units whose model fits several device types.
     identify_models: bool = True
-    # (MODEL, rj45, usb) -> device-type slug, for SLC 9000 units with no stored sysconfig.
+    # The SLC 8000 units are the TAA version, which no unit reports.
+    taa_models: bool = False
+    # (MODEL, rj45, usb) -> device-type slug, for SLC units with no stored sysconfig.
     model_rules: dict[tuple[str, int, int], str] = field(default_factory=dict)
     # Location names an existing device must be in (or under) to be adopted. Empty means
     # default_location only; ("*",) means any location.
@@ -99,8 +101,8 @@ def _rules(raw: object) -> dict[tuple[str, int, int], str]:
         parts = str(key).split("|")
         if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
             raise ConfigError(f"model_rules key {key!r} is not 'MODEL|RJ45|USB'")
-        if slug not in SLC9000_SLUGS:
-            raise ConfigError(f"model_rules value for {key!r} is not a Lantronix SLC 9000 type")
+        if slug not in RULE_SLUGS:
+            raise ConfigError(f"model_rules value for {key!r} is not a Lantronix SLC type")
         rules[(parts[0].upper(), int(parts[1]), int(parts[2]))] = slug
     return rules
 
@@ -127,6 +129,7 @@ def load(app_settings: dict, environ: dict | None = None) -> SourceConfig:
     read_port_config = str(read_raw).strip().lower() not in ("0", "false", "no")
     identify = app_settings.get("identify_models", env.get("PERCEPXION_IDENTIFY_MODELS", "true"))
     identify_models = str(identify).strip().lower() not in ("0", "false", "no")
+    taa = app_settings.get("taa_models", env.get("PERCEPXION_TAA_MODELS", "false"))
     try:
         port = int(app_settings.get("ssh_base_port", 3000))
     except (TypeError, ValueError):
@@ -143,6 +146,7 @@ def load(app_settings: dict, environ: dict | None = None) -> SourceConfig:
         verify=verify,
         read_port_config=read_port_config,
         identify_models=identify_models,
+        taa_models=str(taa).strip().lower() in ("1", "true", "yes", "on"),
         ca_bundle=str(values["ca_bundle"]) or None,
         model_rules=_rules(app_settings.get("model_rules")),
         adoption_locations=_locations(app_settings.get("adoption_locations")),

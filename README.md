@@ -29,7 +29,7 @@ The app also registers the **AOOB console coverage gate** job, and two optional 
 | Nautobot | 3.1 or later, below 4.0 |
 | nautobot-ssot | 4.8 or later, below 5 |
 | Python | 3.11 to 3.14 |
-| Percepxion | Percepxion cloud or on-premises, and a Percepxion user with the **tenant_user** role in the organization you sync. No administrator role is needed. |
+| Percepxion | Percepxion cloud or on-premises, and a Percepxion user with the **tenant_user** role in the organization you sync. No administrator role is needed. Telemetry must be on for each console server, or its port states aren't reported. |
 | Device types | Lantronix SLC and EMG device types, imported before the first sync. The definitions are in [`docker/device-types`](docker/device-types). |
 
 ### Compatibility
@@ -279,6 +279,7 @@ Backups use the console server's own configuration export and need a Netmiko rel
 | Job is stopped partway on a large fleet | The job's time limit. Raise it on the job's edit page. |
 | An existing device isn't adopted | It's outside `adoption_locations`, or the job log gives another reason |
 | Job fails with "Percepxion read failed" and an HTTP status | The account needs the **tenant_user** role in `PERCEPXION_ORG_ID`. Check the organization ID matches the one in Percepxion. |
+| Port states stay empty or cables don't change for a console server, and the job log says Percepxion has no port telemetry for it | Telemetry is off for that device, which is how Percepxion registers a new one. In Percepxion, open the device's **Telemetry** tab and turn on its port items. |
 | Device missing after a sync | The job log names each skipped device and why: ambiguous model, device type not imported, a duplicate name, or a conflict with an existing Nautobot device. Devices outside the configured organization are counted, not named. |
 
 ## Support

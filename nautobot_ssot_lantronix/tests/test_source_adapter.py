@@ -177,6 +177,13 @@ def test_telemetry_failure_leaves_that_devices_ports_out(caplog):
     assert "Port state unavailable for dev-0001" in caplog.text
 
 
+def test_a_device_without_port_telemetry_is_named_in_the_log(caplog):
+    with caplog.at_level(logging.WARNING):
+        load(FakeClient([device()], [port(1)], states={}), RULES)
+    assert "no port telemetry for dev-0001" in caplog.text
+    assert "Turn on telemetry" in caplog.text
+
+
 @pytest.mark.parametrize("bad", ["SLC A", "x" * 200, "<script>"])
 def test_unsafe_device_names_skipped(bad):
     assert (

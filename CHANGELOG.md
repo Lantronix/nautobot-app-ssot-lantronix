@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.9.1] - 2027-01-01
+
 ### Fixed
 
 - After a sync was cut off by a host restart, **Percepxion focused sync** waited for it for good, so port changes reached Nautobot only with the next full sync. It now waits no longer than that sync's time limit: about 2 hours for a full sync and half an hour for a focused one, unless you changed it on the job's edit page.
@@ -133,7 +135,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. Nautobot SSoT integration that syncs Lantronix console servers, console ports and attached devices from Percepxion, with ServiceNow console paths and Golden Config backups and compliance for SLC devices.
 
-[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.6.1...v0.7.0

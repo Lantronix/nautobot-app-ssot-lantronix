@@ -4,10 +4,12 @@ keep it current between full syncs, and the console coverage gate job."""
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from diffsync.enum import DiffSyncFlags
 from django.conf import settings
 from django.core.cache import cache
+from django.utils import timezone
 from nautobot.apps.jobs import ChoiceVar, Job, register_jobs
 from nautobot.core.utils.logging import sanitize
 from nautobot_ssot.jobs.base import DataSource
@@ -33,6 +35,7 @@ worker_log = logging.getLogger("nautobot_ssot_lantronix.sync")
 
 FOCUS_DELAY = 5  # seconds a focused sync waits for more requests to join it
 REQUEUE_DELAY = 15  # seconds before a focused sync that found another sync running tries again
+TIME_LIMIT_MARGIN = 60  # seconds past its time limit before a running sync counts as gone
 WATCH_CACHE_TTL = 24 * 60 * 60
 WATCH_KEY = "nautobot_ssot_lantronix:watch"
 
@@ -297,7 +300,12 @@ def request_sync(device_ids, user, delay=FOCUS_DELAY) -> bool:
 
 
 def other_sync_running(job_result) -> bool:
-    """True while another Percepxion sync (full or focused) is running."""
+    """True while another Percepxion sync (full or focused) is running.
+
+    When a worker is killed during a run (a host restart, out of memory), Nautobot keeps the job
+    result as started for good. Celery ends every run at its time limit, so one that started
+    longer ago than that is gone.
+    """
     from nautobot.extras.choices import JobResultStatusChoices
     from nautobot.extras.models import JobResult
 
@@ -309,7 +317,13 @@ def other_sync_running(job_result) -> bool:
     )
     if job_result is not None:
         running = running.exclude(pk=job_result.pk)
-    return running.exists()
+    now = timezone.now()
+    for other in running.select_related("job_model"):
+        limit = other.job_model.time_limit or settings.CELERY_TASK_TIME_LIMIT
+        started = other.date_started or other.date_created
+        if now - started <= timedelta(seconds=limit + TIME_LIMIT_MARGIN):
+            return True
+    return False
 
 
 jobs = [PercepxionDataSource, PercepxionFocusedSync, PercepxionChangeWatch, ConsoleCoverageGate]

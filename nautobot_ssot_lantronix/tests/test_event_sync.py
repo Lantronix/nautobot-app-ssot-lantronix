@@ -2,6 +2,7 @@
 nautobot-server test."""
 
 import json
+from datetime import timedelta
 from unittest import mock
 
 from django.conf import settings
@@ -9,13 +10,16 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from nautobot.core.testing import TransactionTestCase, create_job_result_and_run_job
 from nautobot.extras.choices import JobResultStatusChoices
 
 from ..jobs import (
     FOCUS_DELAY,
     REQUEUE_DELAY,
+    TIME_LIMIT_MARGIN,
     PercepxionDataSource,
+    other_sync_running,
     request_sync,
     sync_requests,
 )
@@ -149,6 +153,35 @@ class FocusedSyncTests(TransactionTestCase):
         self.assertEqual(client.state_calls, [])
         self.assertEqual(req.call_args.args[0], {B})
         self.assertEqual(req.call_args.kwargs["delay"], REQUEUE_DELAY)
+
+    def test_interrupted_sync_blocks_only_until_its_time_limit(self):
+        from nautobot.extras.models import Job as JobModel
+        from nautobot.extras.models import JobResult
+
+        job_model = JobModel.objects.get(module_name=MODULE, job_class_name="PercepxionDataSource")
+        other = JobResult.objects.create(
+            name="interrupted", job_model=job_model, status=JobResultStatusChoices.STATUS_STARTED
+        )
+
+        def blocks(age):
+            other.date_started = timezone.now() - timedelta(seconds=age)
+            other.save()
+            return other_sync_running(None)
+
+        self.assertEqual(job_model.time_limit, 7500)
+        self.assertTrue(blocks(7500))
+        self.assertFalse(blocks(7500 + 2 * TIME_LIMIT_MARGIN))
+        # The limit set on the job's edit page counts; 0 there means Nautobot's default.
+        for limit, effective in ((20000, 20000), (0, settings.CELERY_TASK_TIME_LIMIT)):
+            JobModel.objects.filter(pk=job_model.pk).update(time_limit=limit)
+            self.assertTrue(blocks(effective))
+            self.assertFalse(blocks(effective + 2 * TIME_LIMIT_MARGIN))
+
+        sync_requests().add([B])  # the interrupted run is still "started" here
+        client = TwoUnits()
+        result = run("PercepxionFocusedSync", client, dryrun=False)
+        self.assertEqual(result.status, JobResultStatusChoices.STATUS_SUCCESS, result.traceback)
+        self.assertEqual(client.state_calls, [B])
 
 
 class ChangeWatchTests(TransactionTestCase):

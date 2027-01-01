@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+### Fixed
+
+- After a sync was cut off by a host restart, **Percepxion focused sync** waited for it for good, so port changes reached Nautobot only with the next full sync. It now waits no longer than that sync's time limit: about 2 hours for a full sync and half an hour for a focused one, unless you changed it on the job's edit page.
+
 ## [0.9.0] - 2027-01-01
 
 ### Added

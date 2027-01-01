@@ -277,6 +277,7 @@ Backups use the console server's own configuration export and need a Netmiko rel
 | Job fails with a login error | `PERCEPXION_USERNAME` and `PERCEPXION_PASSWORD`. Fix them and restart Nautobot and the worker. |
 | Job fails with "was redirected" | `PERCEPXION_URL` answers with a redirect. The job never follows redirects; use the final address. |
 | Job is stopped partway on a large fleet | The job's time limit. Raise it on the job's edit page. |
+| **Percepxion focused sync** keeps saying another Percepxion sync is running, and none is | The worker or its host restarted during a sync, and Nautobot still shows that run as started. Focused syncs go on once its time limit has passed. To go on at once, delete that job result under **Jobs > Job Results**. |
 | An existing device isn't adopted | It's outside `adoption_locations`, or the job log gives another reason |
 | Job fails with "Percepxion read failed" and an HTTP status | The account needs the **tenant_user** role in `PERCEPXION_ORG_ID`. Check the organization ID matches the one in Percepxion. |
 | Port states stay empty or cables don't change for a console server, and the job log says Percepxion has no port telemetry for it | Telemetry is off for that device, which is how Percepxion registers a new one. In Percepxion, open the device's **Telemetry** tab and turn on its port items. |

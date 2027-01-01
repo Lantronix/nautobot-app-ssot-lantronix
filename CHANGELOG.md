@@ -19,8 +19,28 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ### Fixed
 
-- A port the console server can't identify alternates between `Identifying` and `Unidentified` for as long as it stays cabled. Both are now stored as `Unidentified`, so it no longer fills the change log or makes the change watch sync the console server over and over.
 - A `show sysconfig` job that ran on several units is used for the units that finished, even while another unit in the same job hasn't.
+
+## [0.9.1] - 2027-01-01
+
+### Fixed
+
+- After a sync was cut off by a host restart, **Percepxion focused sync** waited for it for good, so port changes reached Nautobot only with the next full sync. It now waits no longer than that sync's time limit: about 2 hours for a full sync and half an hour for a focused one, unless you changed it on the job's edit page.
+
+## [0.9.0] - 2027-01-01
+
+### Added
+
+- `cable_no_signal_after` (or `PERCEPXION_CABLE_NO_SIGNAL_AFTER`) sets how long `manage_cables` keeps a cable after its port loses signal: `"0"`, `"never"`, or days, hours and minutes such as `"2d"`, `"4h"`, `"15m"` or `"1d 6h"`. A device that is powered off looks the same to the SLC as a cable that was pulled, so a wait keeps cables through maintenance and power cuts. The default, `"0"`, removes the cable at the next run, as before. While a cable is kept, the job log lists the port as `cabled_no_signal` and the port's new **No signal since** custom field holds the time.
+
+### Fixed
+
+- The job log now warns when Percepxion has no port telemetry for a console server. Telemetry is off for a newly registered device, and the run left its port states and cables unchanged without saying why.
+- A port the SLC can't identify, which is normal for servers and PDUs, alternates between `Identifying` and `Unidentified` for as long as it stays cabled. Both are now stored as `Unidentified`, so it no longer fills the change log or makes the change watch sync the SLC over and over.
+- A device matched on name only that moves to a free port is updated in one run instead of two, when its serial in Nautobot doesn't contradict the one it reports.
+
+### Changed
+- Dependency updates (Dependabot): networktocode/nautobot 3.3.2-py3.12 (docker) (#46), networktocode/nautobot 3.3.2-py3.12 (dev) (#45), networktocode/nautobot 3.3.0-py3.12 (docker) (#42), networktocode/nautobot 3.3.0-py3.12 (dev) (#41), actions/setup-node 7.2.0 (the) (#40).
 
 ## [0.8.0] - 2026-11-24
 
@@ -132,7 +152,9 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. Nautobot SSoT integration that syncs Lantronix console servers, console ports and attached devices from Percepxion, with ServiceNow console paths and Golden Config backups and compliance for SLC devices.
 
-[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.6.0...v0.6.1

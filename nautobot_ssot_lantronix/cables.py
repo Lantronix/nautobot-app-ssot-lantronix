@@ -13,9 +13,11 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 from .constants import (
     CF_DEVICE_ID,
+    CF_NO_SIGNAL_SINCE,
     DRIFT_CF_LABELS,
     DRIFT_KINDS,
     DRIFT_NOTE_PREFIX,
@@ -45,10 +47,11 @@ _REASONS = {
     "moved": "the SLC reports this device on {label} now",
 }
 # Job log level per finding kind. attached_unmatched is expected while discovery names devices
-# that aren't in Nautobot (or are outside the SLCs' locations); the rest need a person. A kind
-# not listed here logs as a warning.
+# that aren't in Nautobot (or are outside the SLCs' locations), and cabled_no_signal while a
+# device is powered off; the rest need a person. A kind not listed here logs as a warning.
 _FINDING_LEVELS = {
     "attached_unmatched": "info",
+    "cabled_no_signal": "info",
     "attached_ambiguous": "warning",
     "console_port_unclear": "warning",
     "duplicate_attachment": "warning",
@@ -147,6 +150,7 @@ def snapshot(source) -> Snapshot:
                 p.attached_serial,
                 p.attached_hostname,
                 label,
+                _no_signal_since(csp),
             )
         )
         far = _far_end(csp, ConsolePort, snap)
@@ -176,13 +180,52 @@ def snapshot(source) -> Snapshot:
     return snap
 
 
+def _no_signal_since(csp) -> datetime | None:
+    """When a sync first saw this port cabled with no signal, or None. A cable drawn after
+    that gets its own full wait. The field is editable, so a value that isn't a time is ignored."""
+    raw = (csp._custom_field_data or {}).get(CF_NO_SIGNAL_SINCE)
+    if not raw or csp.cable_id is None:
+        return None
+    try:
+        since = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=UTC)
+    return max(since, csp.cable.created) if csp.cable.created else since
+
+
+def _store_no_signal(snap: Snapshot, plan: CablePlan, forget: bool) -> None:
+    """Keep the no-signal times for the next run and, with ``forget``, clear them on observed
+    ports that no longer need one. Bookkeeping: a queryset update writes no change record."""
+    from django.db import transaction
+    from nautobot.dcim.models import ConsoleServerPort
+
+    with transaction.atomic():
+        ports = ConsoleServerPort.objects.filter(pk__in=[o.port for o in snap.observed])
+        for csp in ports.select_for_update(of=("self",)):
+            data = csp._custom_field_data or {}
+            since = plan.no_signal.get(csp.pk)
+            value = since.isoformat(timespec="seconds") if since else None
+            if value == data.get(CF_NO_SIGNAL_SINCE) or (value is None and not forget):
+                continue
+            ConsoleServerPort.objects.filter(pk=csp.pk).update(
+                _custom_field_data={**data, CF_NO_SIGNAL_SINCE: value}
+            )
+
+
 def _norm(value: str) -> str:
     return (value or "").strip().lower()
 
 
+def _why(d: Delete) -> str:
+    since = f", with no signal since {d.since:%Y-%m-%d %H:%M} UTC" if d.since else ""
+    return _REASONS.get(d.reason, d.reason).format(label=d.label) + since
+
+
 def _delete_text(d: Delete, snap: Snapshot) -> str:
     far = snap.names.get(snap.cables.get(d.port), "a console port")
-    why = _REASONS.get(d.reason, d.reason).format(label=d.label)
+    why = _why(d)
     return f"console cable {snap.names.get(d.port, d.label)} to {far}: {why}"
 
 
@@ -197,7 +240,9 @@ def _create_text(c: Create, snap: Snapshot) -> str:
 def manage_cables(source, logger, dryrun: bool, user=None) -> CablePlan:
     """Plan and, unless ``dryrun``, write this run's console cable changes. Returns the plan."""
     snap = snapshot(source)
-    plan = plan_cables(snap.observed, snap.cables, snap.targets)
+    config = getattr(source, "config", None)
+    wait = config.cable_no_signal_after if config else timedelta(0)
+    plan = plan_cables(snap.observed, snap.cables, snap.targets, remove_after=wait)
     for f in plan.findings:
         log = getattr(logger, _FINDING_LEVELS.get(f.kind, "warning"))
         log(f"Console cable on {f.label} not changed ({f.kind}): {f.detail}")
@@ -218,11 +263,14 @@ def manage_cables(source, logger, dryrun: bool, user=None) -> CablePlan:
         except (ValidationError, IntegrityError, _Stale) as exc:
             detail = "; ".join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
             logger.error(f"Console cable changes rolled back, none written: {detail}")
+            _store_no_signal(snap, plan, forget=False)
             return plan
         for text in deletes:
             logger.info(f"Removed {text}")
         for text in creates:
             logger.info(f"Created {text}")
+    if not dryrun:
+        _store_no_signal(snap, plan, forget=True)
     verb = "would create" if dryrun else "created"
     logger.info(
         f"Console cables: {verb} {len(plan.creates)}, "
@@ -249,7 +297,7 @@ def _write(plan: CablePlan, snap: Snapshot, user) -> None:
         if not isinstance(peer, ConsolePort) or peer.pk != expected:
             raise _Stale(f"the cable on {snap.names.get(d.port, d.label)} changed during the run")
         cable.delete()
-        why = _REASONS.get(d.reason, d.reason).format(label=d.label)
+        why = _why(d)
         notes[snap.owner[expected]].append(
             f"Removed the console cable to {snap.names.get(d.port, d.label)}: {why}."
         )

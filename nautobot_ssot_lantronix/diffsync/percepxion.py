@@ -159,6 +159,12 @@ class PercepxionAdapter(Adapter):
             except PercepxionUnavailable as exc:
                 # The device's ports stay out of the diff, so Nautobot keeps what it has.
                 log.warning(f"Port state unavailable for {pxid}, ports left as they are: {exc}")
+                continue
+            if not states[pxid]:
+                log.warning(
+                    f"Percepxion has no port telemetry for {pxid}, so its port states and cables "
+                    "aren't updated. Turn on telemetry for it in Percepxion"
+                )
 
         ssh_ports = self._ssh_ports(states, org)
         for port in self.client.iter_ports():

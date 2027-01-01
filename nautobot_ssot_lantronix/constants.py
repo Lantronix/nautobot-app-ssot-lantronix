@@ -73,6 +73,9 @@ PX_DRIFT_KINDS = {
     "device": "Percepxion and the SLC show different devices",
 }
 PX_DRIFT_NOTE_PREFIX = "Lantronix SSoT, Percepxion drift"
+# Console server port custom field: when a sync first saw the port cabled with no signal (ISO
+# 8601). Written by cable management, not part of the diff.
+CF_NO_SIGNAL_SINCE = "lx_no_signal_since"
 
 LABEL_MAX = 64
 DESCRIPTION_MAX = 200

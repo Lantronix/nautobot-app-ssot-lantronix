@@ -2,6 +2,8 @@
 
 import dataclasses
 import logging
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 from diffsync.enum import DiffSyncFlags
@@ -11,10 +13,12 @@ from nautobot.core.testing import TransactionTestCase, create_job_result_and_run
 from nautobot.extras.choices import JobResultStatusChoices
 
 from ..cables import CABLE_LABEL, TAG, manage_cables, record_drift
+from ..constants import CF_NO_SIGNAL_SINCE as NO_SIGNAL
 from ..constants import DRIFT_NOTE_PREFIX
 from ..diffsync.nautobot import NautobotAdapter
 from ..diffsync.percepxion import PercepxionAdapter
 from ..jobs import PercepxionDataSource
+from ..percepxion.cabling import parse_remove_after
 from ..percepxion.telemetry import PxPortState
 from .fakes import RULES, FakeClient, cfg, device, port
 
@@ -43,6 +47,13 @@ STATES = {
     }
 }
 PORTS = [port(n) for n in (1, 3, 4, 5, 14)]
+# After a run with a wait: the device moved, and ports 1 and 4 keep their cables.
+KEPT = {
+    "Port-01": "slc-lab-01",
+    "Port-03": "edge-switch-01",
+    "Port-04": "lab-switch",
+    "Port-05": "emg-01",
+}
 SEED = {1: "slc-lab-01", 3: "firewall-01", 4: "lab-switch", 5: "emg-01", 14: "edge-switch-01"}
 
 
@@ -186,6 +197,84 @@ class CableApplyTests(_CableWorld):
 
         # The next run finds nothing to change.
         self.assertTrue(manage_cables(self.sync(), logging.getLogger("test"), False).is_empty())
+
+    def wait(self, text, states):
+        """One run with ``cable_no_signal_after`` set to ``text``."""
+        source = self.sync(states)
+        source.config = replace(source.config, cable_no_signal_after=parse_remove_after(text))
+        return manage_cables(source, logging.getLogger("test"), dryrun=False)
+
+    def rewind(self, number, **ago):
+        """Pretend the port's no-signal time was stored this long ago, and every cable before."""
+        from nautobot.dcim.models import Cable
+
+        csp = slc_port(number)
+        self.assertTrue(csp._custom_field_data[NO_SIGNAL])
+        csp._custom_field_data[NO_SIGNAL] = (datetime.now(UTC) - timedelta(**ago)).isoformat()
+        csp.validated_save()
+        Cable.objects.update(created=datetime.now(UTC) - timedelta(days=30))
+
+    def test_a_wait_keeps_the_cable_until_the_time_is_up(self):
+        from nautobot.dcim.models import Device
+        from nautobot.extras.models import Note
+
+        plan = self.wait("2d", STATES)
+        self.assertEqual({d.reason for d in plan.deletes}, {"moved", "replaced"})
+        self.assertEqual(cabled_to(), KEPT)
+        self.assertEqual(
+            {f.label for f in plan.findings if f.kind == "cabled_no_signal"},
+            {"SLC-A Port-01", "SLC-A Port-04"},
+        )
+        first = slc_port(1)._custom_field_data[NO_SIGNAL]
+        self.wait("2d", STATES)
+        self.assertEqual(slc_port(1)._custom_field_data[NO_SIGNAL], first)  # not restarted
+        self.rewind(1, hours=47)
+        self.assertTrue(self.wait("2d", STATES).is_empty())
+        self.rewind(1, hours=49)
+        plan = self.wait("2d", STATES)
+        self.assertEqual(
+            [(d.label, d.reason) for d in plan.deletes], [("SLC-A Port-01", "disconnected")]
+        )
+        self.assertNotIn("Port-01", cabled_to())
+        self.assertIn("Port-04", cabled_to())
+        self.assertIsNone(slc_port(1)._custom_field_data[NO_SIGNAL])
+        dev = Device.objects.get(name="slc-lab-01")
+        note = Note.objects.get(assigned_object_id=dev.pk).note
+        self.assertIn("no signal since", note)
+
+    def test_never_keeps_the_cable_and_powering_on_clears_the_time(self):
+        self.wait("never", STATES)
+        cable = slc_port(3).cable
+        off = {"dev-0001": {**STATES["dev-0001"], 3: PxPortState(3, "Disconnected", False)}}
+        self.wait("never", off)
+        self.rewind(3, days=400)
+        self.assertTrue(self.wait("never", off).is_empty())
+        self.assertEqual(slc_port(3).cable, cable)
+        self.assertTrue(self.wait("never", STATES).is_empty())
+        self.assertEqual(slc_port(3).cable, cable)
+        self.assertIsNone(slc_port(3)._custom_field_data[NO_SIGNAL])
+
+    def test_a_cable_drawn_after_the_signal_went_gets_a_full_wait(self):
+        self.wait("2d", STATES)
+        self.rewind(1, days=9)
+        from nautobot.dcim.models import Cable
+
+        Cable.objects.filter(pk=slc_port(1).cable_id).update(created=datetime.now(UTC))
+        self.assertTrue(self.wait("2d", STATES).is_empty())
+
+    def test_an_unreadable_time_starts_the_wait_again(self):
+        self.wait("2d", STATES)
+        csp = slc_port(1)
+        csp._custom_field_data[NO_SIGNAL] = "yesterday"
+        csp.validated_save()
+        self.assertTrue(self.wait("2d", STATES).is_empty())
+        self.assertNotEqual(slc_port(1)._custom_field_data[NO_SIGNAL], "yesterday")
+
+    def test_a_dry_run_stores_no_time(self):
+        source = self.sync()
+        source.config = replace(source.config, cable_no_signal_after=None)
+        manage_cables(source, logging.getLogger("test"), dryrun=True)
+        self.assertFalse(slc_port(1)._custom_field_data.get(NO_SIGNAL))
 
     def test_dry_run_logs_the_plan_and_writes_nothing(self):
         before = (cabled_to(), counts())

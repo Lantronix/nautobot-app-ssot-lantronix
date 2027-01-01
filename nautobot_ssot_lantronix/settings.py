@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from datetime import timedelta
 
+from .percepxion.cabling import parse_remove_after
 from .percepxion.events import usable_secrets
 from .percepxion.resolver import SLC9000_SLUGS
 
@@ -50,6 +52,9 @@ class SourceConfig:
     # Make console cables on synced SLC ports match what each SLC reports (Percepxion becomes
     # the system of record for them). Off by default.
     manage_cables: bool = False
+    # How long a console cable stays after its SLC port loses signal: zero removes it at the
+    # next sync, None keeps it.
+    cable_no_signal_after: timedelta | None = timedelta(0)
     # Signing secrets for the events URL (webhook-payload v1); empty turns the URL off.
     webhook_secrets: tuple[str, ...] = field(default=(), repr=False)
     # Nautobot user that focused syncs started by events run as.
@@ -62,6 +67,18 @@ def manage_cables_setting(app_settings: dict, environ: dict | None = None) -> bo
     env = os.environ if environ is None else environ
     raw = app_settings.get("manage_cables", env.get("PERCEPXION_MANAGE_CABLES", ""))
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _cable_no_signal_after(app_settings: dict, env) -> timedelta | None:
+    raw = app_settings.get("cable_no_signal_after")
+    if raw is None:
+        raw = env.get("PERCEPXION_CABLE_NO_SIGNAL_AFTER") or "0"
+    try:
+        return parse_remove_after(raw)
+    except ValueError as exc:
+        raise ConfigError(
+            f"cable_no_signal_after (PERCEPXION_CABLE_NO_SIGNAL_AFTER): {exc}"
+        ) from None
 
 
 def _webhook_secrets(app_settings: dict, env) -> tuple[str, ...]:
@@ -130,6 +147,7 @@ def load(app_settings: dict, environ: dict | None = None) -> SourceConfig:
         model_rules=_rules(app_settings.get("model_rules")),
         adoption_locations=_locations(app_settings.get("adoption_locations")),
         manage_cables=manage_cables_setting(app_settings, env),
+        cable_no_signal_after=_cable_no_signal_after(app_settings, env),
         webhook_secrets=_webhook_secrets(app_settings, env),
         sync_user=str(app_settings.get("sync_user") or env.get("PERCEPXION_SYNC_USER") or ""),
     )

@@ -209,7 +209,7 @@ Every run, full or focused, with cable management on or off, compares Nautobot's
 | `not_recorded` | The SLC reports a device that matches one Nautobot device, and the port has no cable |
 | `different_device` | The cable goes to another device than the one the SLC reports |
 
-When drift opens or resolves, the run adds a note to the SLC naming the port, both sides and, on resolution, how long it lasted, and logs it. Filter console server ports on the **Cable drift** field to list current drift. With cable management on, the run fixes what it can first, so the drift left is what it wasn't allowed to fix (the job log says why). Ports with no telemetry state in a run keep their fields as they were. A port whose attached device isn't identified, or matches no Nautobot device, has no drift. A dry run logs drift and writes nothing.
+When drift opens or resolves, the run adds a note to the SLC naming the port, both sides and, on resolution, how long it lasted, and logs it. Filter console server ports on the **Cable drift** field to list current drift. With cable management on, the run fixes what it can first, so the drift left is what it wasn't allowed to fix (the job log says why). With `cable_no_signal_after` set, a cable kept through the wait counts as drift until the signal is back or the cable goes, so a device powered off for maintenance shows here, in chat and as `OOBCableDrift`. Ports with no telemetry state in a run keep their fields as they were. A port whose attached device isn't identified, or matches no Nautobot device, has no drift. A dry run logs drift and writes nothing.
 
 ## Syncing on change
 

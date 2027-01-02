@@ -4,6 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
 ### Added
 
 - **Exact SLC 9000 and SLC 8000 models without model rules**: when a unit's model fits several device types, a full sync has Percepxion run `show sysconfig` on it and creates the device with its exact type in the same run. The job log now says what an ambiguous unit is waiting for. It's the only command the app can start, it changes nothing on the unit, and each unit is asked at most once a day. On by default; turn it off with the new `identify_models` setting.
@@ -154,7 +156,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Add each user-visibl
 ### Added
 - First release. Nautobot SSoT integration that syncs Lantronix console servers, console ports and attached devices from Percepxion, with ServiceNow console paths and Golden Config backups and compliance for SLC devices.
 
-[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Lantronix/nautobot-app-ssot-lantronix/compare/v0.7.0...v0.8.0

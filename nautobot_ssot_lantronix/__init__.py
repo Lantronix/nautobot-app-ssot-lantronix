@@ -32,6 +32,20 @@ class LantronixSSoTConfig(NautobotAppConfig):
         "adoption_locations": [],
         # Optional ServiceNow console paths: "attached_device" or "console_server".
         "servicenow_console_link_parent": "attached_device",
+        # Metrics: firmware each model or product family should run, and how old the change
+        # watch's last read may get before percepxion_exporter_up reports 0.
+        "firmware_targets": {},
+        "metrics_stale_minutes": 15,
+        # True serves the metrics that name console servers and attached devices even where
+        # Nautobot's METRICS_AUTHENTICATED is off and /metrics/ needs no login.
+        "metrics_without_login": False,
+        # Chat: [{"format": "slack" | "teams", "secret": "<Nautobot Secret name>"}]
+        "chat_webhooks": [],
+        # Direct SLC check: minutes between reads of each SLC with lx_slc_check on, the only
+        # Secrets Groups whose login it may send, and optionally the only networks it may reach.
+        "slc_check_interval_minutes": 15,
+        "slc_check_secrets_groups": [],
+        "slc_check_networks": [],
     }
 
 

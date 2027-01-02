@@ -4,6 +4,7 @@ keep it current between full syncs, and the console coverage gate job."""
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 
 from diffsync.enum import DiffSyncFlags
@@ -14,16 +15,17 @@ from nautobot.apps.jobs import ChoiceVar, Job, register_jobs
 from nautobot.core.utils.logging import sanitize
 from nautobot_ssot.jobs.base import DataSource
 
-from . import cables
+from . import cables, slc_checks
 from . import settings as app_settings
 from .bootstrap import ensure_objects
 from .constants import CF_DEVICE_ID, MANUFACTURER
 from .coverage.job import ConsoleCoverageGate
 from .diffsync.nautobot import NautobotAdapter
 from .diffsync.percepxion import PercepxionAdapter
+from .percepxion import chat, metrics
 from .percepxion.client import AuthError, PartialData, PercepxionClient, PercepxionUnavailable
 from .percepxion.sync_requests import SyncRequests
-from .percepxion.watch import changed, fingerprint
+from .percepxion.watch import changed, fingerprint, from_port_search
 from .servicenow import unavailable_reason
 
 name = "Lantronix SSoT"  # job grouping in the Nautobot UI
@@ -37,7 +39,47 @@ FOCUS_DELAY = 5  # seconds a focused sync waits for more requests to join it
 REQUEUE_DELAY = 15  # seconds before a focused sync that found another sync running tries again
 TIME_LIMIT_MARGIN = 60  # seconds past its time limit before a running sync counts as gone
 WATCH_CACHE_TTL = 24 * 60 * 60
-WATCH_KEY = "nautobot_ssot_lantronix:watch"
+# Port-search fingerprints (watch2) differ from the telemetry ones before them; a new key makes
+# the first run after an upgrade a baseline, not a sync of every console server.
+WATCH_KEY = "nautobot_ssot_lantronix:watch2"
+METRICS_KEY = "nautobot_ssot_lantronix:metrics"
+METRICS_CACHE_TTL = 7 * 24 * 60 * 60
+
+
+def chat_targets(logger=None) -> list:
+    """Chat webhooks from the ``chat_webhooks`` app setting. Each entry is
+    ``{"format": "slack" | "teams", "secret": "<Nautobot Secret name>"}``, the webhook URL held
+    in a Nautobot Secret, or ``"url"`` directly. A bad entry is logged (never its URL) and chat
+    is skipped; the sync goes on."""
+    raw = settings.PLUGINS_CONFIG.get("nautobot_ssot_lantronix", {}).get("chat_webhooks") or []
+    resolved = []
+    try:
+        if not isinstance(raw, list | tuple):
+            raise chat.ChatConfigError("chat_webhooks must be a list")
+        for i, entry in enumerate(raw):
+            if isinstance(entry, dict) and entry.get("secret") and not entry.get("url"):
+                from nautobot.extras.models import Secret
+
+                secret = Secret.objects.filter(name=entry["secret"]).first()
+                if secret is None:
+                    raise chat.ChatConfigError(f"chat_webhooks[{i}]: no Secret by that name")
+                try:
+                    url = secret.get_value()
+                except Exception:  # noqa: BLE001 - provider errors carry no URL; report the entry
+                    raise chat.ChatConfigError(
+                        f"chat_webhooks[{i}]: the Secret's value can't be read"
+                    ) from None
+                entry = {**entry, "url": url}
+            resolved.append(entry)
+        return chat.targets(resolved)
+    except chat.ChatConfigError as exc:
+        if logger is not None:
+            logger.error(f"Chat is off for this run: {exc}")
+        return []
+
+
+def _metrics_error(stage: str) -> None:
+    cache.set(METRICS_KEY, metrics.with_error(cache.get(METRICS_KEY), stage), METRICS_CACHE_TTL)
 
 
 def _cable_choices():
@@ -63,7 +105,7 @@ class PercepxionDataSource(DataSource):
         data_target = "Nautobot"
         description = (
             "Sync Lantronix SLC and EMG console servers, console port names and attached devices "
-            "from Percepxion. Read-only toward Percepxion."
+            "from Percepxion. Changes nothing in Percepxion or on the console servers."
         )
         has_sensitive_variables = False
         # Nautobot's defaults (300 s soft, 600 s hard) are too short for a few hundred
@@ -101,11 +143,34 @@ class PercepxionDataSource(DataSource):
         return self.source_config.manage_cables
 
     def sync_data(self, memory_profiling):
+        targets = [] if self.dryrun else chat_targets(self.logger)
+        before = cables.port_views() if targets else {}
         super().sync_data(memory_profiling)
-        if self.source_adapter is None or not self.cables_enabled():
+        if self.source_adapter is None:
             return
         # After the device and port sync, from the same Percepxion read: nothing is re-read.
-        cables.manage_cables(self.source_adapter, self.logger, dryrun=self.dryrun, user=self.user)
+        if self.cables_enabled():
+            cables.manage_cables(
+                self.source_adapter, self.logger, dryrun=self.dryrun, user=self.user
+            )
+        drift_events = []
+        drift = cables.record_drift(
+            self.source_adapter,
+            self.logger,
+            dryrun=self.dryrun,
+            user=self.user,
+            events=drift_events,
+        )
+        if drift["opened"] or drift["closed"]:
+            self.logger.info(
+                f"Cable drift: {drift['opened']} opened, {drift['closed']} resolved, "
+                f"{drift['open']} open"
+            )
+        if targets:
+            events = chat.port_events(before, cables.port_views(), "Nautobot") + drift_events
+            if events:
+                result = chat.Poster(targets, "Nautobot", logger=self.logger).post(events)
+                self.logger.info(f"Chat: {result['posted']} posted, {result['failed']} failed")
 
     @property
     def source_config(self):
@@ -222,25 +287,38 @@ class PercepxionChangeWatch(Job):
             self.logger.info("No console servers linked to Percepxion to watch")
             return {"watched": 0, "changed": 0, "unread": 0}
         org = cfg.organization_id
-        current, unread = {}, 0
         client = PercepxionClient(
             cfg.url, cfg.username, cfg.password, verify=cfg.verify, ca_bundle=cfg.ca_bundle
         )
+        started = time.time()
+        stage = "login"
         try:
             client.login()
-            for dev in client.iter_devices():
-                if dev.device_id not in linked or org not in dev.org_ids:
-                    continue
-                try:
-                    current[dev.device_id] = fingerprint(client.port_states(dev.device_id, org))
-                except PercepxionUnavailable:
-                    unread += 1  # keeps its last fingerprint, so it's no change
+            # One port search covers every linked console server: a few requests per watch,
+            # not one per server. One device search adds their health, for the metrics.
+            stage = "port_search"
+            ports = list(client.iter_ports())
+            stage = "device_search"
+            devices = list(client.iter_devices())
+            states = from_port_search(ports, linked, org)
+            current = {device_id: fingerprint(st) for device_id, st in states.items()}
         except AuthError:
+            _metrics_error("login")
             raise RuntimeError("Percepxion rejected the login for the configured account") from None
         except (PercepxionUnavailable, PartialData) as exc:
+            _metrics_error(stage)
             raise RuntimeError(f"Percepxion read failed: {exc}") from None
         finally:
             client.logout()
+        now = time.time()
+        cache.set(
+            METRICS_KEY,
+            metrics.snapshot(
+                devices, ports, linked, org, now, now - started, previous=cache.get(METRICS_KEY)
+            ),
+            METRICS_CACHE_TTL,
+        )
+        unread = len(linked - set(current))  # not in port search: they keep their fingerprints
         previous = cache.get(WATCH_KEY) or {}
         moved = changed(previous, current)
         kept = {d: fp for d, fp in previous.items() if d in linked and d not in current}
@@ -252,7 +330,24 @@ class PercepxionChangeWatch(Job):
             )
         else:
             self.logger.info(f"No port changes on {len(current)} console server(s)")
-        return {"watched": len(current), "changed": len(moved), "unread": unread}
+        data = {"watched": len(current), "changed": len(moved), "unread": unread}
+        # Direct SLC checks compare against this port search, so they run right after it.
+        events, checks = slc_checks.run(
+            states,
+            devices,
+            timezone.now(),
+            self.logger,
+            self.user,
+            interval=slc_checks.interval_minutes(raw.get("slc_check_interval_minutes")),
+            groups=slc_checks.allowed_groups(raw.get("slc_check_secrets_groups"), self.logger),
+            networks=slc_checks.allowed_networks(raw.get("slc_check_networks"), self.logger),
+        )
+        if checks["checked"] or checks["closed"]:
+            data["slc_checks"] = checks
+        targets = chat_targets(self.logger) if events else []
+        if targets:
+            data["chat"] = chat.Poster(targets, "Nautobot", logger=self.logger).post(events)
+        return data
 
 
 # -- focused sync requests -------------------------------------------------------------------

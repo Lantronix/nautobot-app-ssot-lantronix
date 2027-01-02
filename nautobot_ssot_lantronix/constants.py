@@ -34,6 +34,45 @@ PORT_CF_LABELS = {
     "lx_ssh_port": "Console SSH port",
 }
 
+# Cable drift on a console server port: what Nautobot's cable says against what the SLC reports.
+# lx_drift holds the kind, so a port list filters on it; it is empty when the port agrees.
+DRIFT_CF_LABELS = {
+    "lx_drift": "Cable drift",
+    "lx_drift_recorded": "Cable drift: recorded",
+    "lx_drift_reported": "Cable drift: reported",
+    "lx_drift_since": "Cable drift since",
+}
+DRIFT_KINDS = {
+    "disconnected": "cabled, the SLC reports Disconnected",
+    "not_recorded": "the SLC reports a device, no cable recorded",
+    "different_device": "cabled to a different device than the SLC reports",
+}
+DRIFT_NOTE_PREFIX = "Lantronix SSoT, cable drift"
+
+# Direct SLC check, per SLC (device). The SLC check field turns it on; the change watch writes
+# the rest. The login comes from the device's Secrets Group (REST username and password) and goes
+# only where the SLC's certificate pin (models.SlcCertificatePin) allows.
+CF_SLC_CHECK = "lx_slc_check"
+SLC_CHECK_SETTINGS_CF = {CF_SLC_CHECK: "SLC check"}
+SLC_CHECK_RESULT_CF = {
+    "lx_slc_check_status": "SLC check: result",
+    "lx_slc_check_detail": "SLC check: detail",
+    "lx_slc_checked": "SLC check: checked",
+    "lx_slc_last_read": "SLC check: last read",
+}
+SLC_CHECK_GROUP = "Lantronix SLC check"
+# Percepxion drift on a console server port: Percepxion's state against the SLC's own report.
+PX_DRIFT_CF_LABELS = {
+    "lx_px_drift": "Percepxion drift",
+    "lx_px_drift_percepxion": "Percepxion drift: Percepxion shows",
+    "lx_px_drift_slc": "Percepxion drift: SLC shows",
+    "lx_px_drift_since": "Percepxion drift since",
+}
+PX_DRIFT_KINDS = {
+    "state": "Percepxion and the SLC show different states",
+    "device": "Percepxion and the SLC show different devices",
+}
+PX_DRIFT_NOTE_PREFIX = "Lantronix SSoT, Percepxion drift"
 # Console server port custom field: when a sync first saw the port cabled with no signal (ISO
 # 8601). Written by cable management, not part of the diff.
 CF_NO_SIGNAL_SINCE = "lx_no_signal_since"

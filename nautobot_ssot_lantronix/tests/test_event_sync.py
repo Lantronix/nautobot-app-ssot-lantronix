@@ -2,6 +2,7 @@
 nautobot-server test."""
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from unittest import mock
 
@@ -23,6 +24,7 @@ from ..jobs import (
     request_sync,
     sync_requests,
 )
+from ..percepxion.client import PercepxionUnavailable
 from ..percepxion.events import sign
 from ..percepxion.telemetry import PxPortState
 from .fakes import ORG, RULES, FakeClient, cfg, device, port
@@ -85,6 +87,25 @@ class TwoUnits(FakeClient):
     def port_states(self, pxid, org=None):
         self.state_calls.append(pxid)
         return super().port_states(pxid, org)
+
+    search_error = None
+    searches = 0
+
+    def iter_ports(self):
+        self.searches += 1
+        if self.search_error:
+            raise self.search_error
+        return super().iter_ports()
+
+
+def watched(a_state="Managed", b_state="Managed"):
+    """A client whose port search shows each unit's port 1 in the given state."""
+    client = TwoUnits()
+    client.ports = [
+        replace(port(1, name="a1", hostname="sw1", model="C9300"), state=a_state),
+        replace(port(1, name="b1", pxid=B, hostname="sw1", model="C9300"), state=b_state),
+    ]
+    return client
 
 
 def patched(client):
@@ -184,7 +205,7 @@ class FocusedSyncTests(TransactionTestCase):
         self.assertEqual(client.state_calls, [B])
 
 
-class ChangeWatchTests(TransactionTestCase):
+class _WatchWorld(TransactionTestCase):
     databases = ("default", "job_logs")
 
     def setUp(self):
@@ -204,30 +225,181 @@ class ChangeWatchTests(TransactionTestCase):
         self.assertEqual(result.status, JobResultStatusChoices.STATUS_SUCCESS, result.traceback)
         return result, req
 
+
+class ChangeWatchTests(_WatchWorld):
     def test_first_check_is_a_baseline_then_a_change_requests_that_unit(self):
-        result, req = self.watch(TwoUnits())
+        result, req = self.watch(watched())
         req.assert_not_called()
         self.assertEqual(result.result, {"watched": 2, "changed": 0, "unread": 0})
-        unplugged = TwoUnits(states={A: {1: state(1)}, B: {1: state(1, attached=False)}})
-        result, req = self.watch(unplugged)
+        # Port search keeps the old hostname on a Disconnected port: the state decides.
+        result, req = self.watch(watched(b_state="Disconnected"))
         self.assertEqual(req.call_args.args[0], {B})
         self.assertEqual(result.result["changed"], 1)
 
-    def test_unreadable_unit_is_no_change(self):
-        self.watch(TwoUnits())
-        client = TwoUnits()
-        client.state_error = {A, B}
+    def test_one_port_search_and_no_per_unit_reads(self):
+        client = watched()
+        self.watch(client)
+        self.assertEqual((client.searches, client.state_calls), (1, []))
+
+    def test_unit_missing_from_port_search_is_no_change(self):
+        self.watch(watched())
+        client = watched()
+        client.ports = client.ports[:1]
         result, req = self.watch(client)
         req.assert_not_called()
-        self.assertEqual(result.result["unread"], 2)
+        self.assertEqual(result.result["unread"], 1)
 
-    def test_only_units_in_nautobot_are_read(self):
+    def test_failed_port_search_fails_the_check_and_changes_nothing(self):
+        from nautobot.extras.choices import JobResultStatusChoices as Status
+
+        self.watch(watched())
+        failing = watched()
+        failing.search_error = PercepxionUnavailable("POST /v3/port/search returned HTTP 500")
+        with (
+            mock.patch(f"{MODULE}.app_settings.load", return_value=cfg(RULES)),
+            mock.patch(f"{MODULE}.PercepxionClient", return_value=failing),
+        ):
+            result = create_job_result_and_run_job(MODULE, "PercepxionChangeWatch")
+        self.assertEqual(result.status, Status.STATUS_FAILURE)
+        result, req = self.watch(watched())
+        req.assert_not_called()  # fingerprints survived the failed check
+
+    def test_only_units_in_nautobot_are_watched(self):
         from nautobot.dcim.models import Device
 
         Device.objects.filter(name="SLC-B").delete()
-        client = TwoUnits()
+        self.watch(watched())
+        result, req = self.watch(watched(b_state="Disconnected"))
+        req.assert_not_called()
+        self.assertEqual(result.result["watched"], 1)
+
+
+class WatchMetricsTests(_WatchWorld):
+    """The snapshot the change watch stores and the metrics Nautobot serves from it."""
+
+    def families(self):
+        from django.conf import settings
+
+        from ..metrics import metric_lantronix
+
+        with mock.patch.object(settings, "METRICS_AUTHENTICATED", True):
+            return {f.name: f for f in metric_lantronix()}
+
+    def value(self, family, **labels):
+        for sample in self.families()[family].samples:
+            if all(sample.labels.get(k) == v for k, v in labels.items()):
+                return sample.value
+        return None
+
+    def test_watch_snapshot_is_served_without_calling_percepxion(self):
+        client = watched(b_state="Disconnected")
         self.watch(client)
-        self.assertEqual(client.state_calls, [A])
+        logins = client.logins
+        self.assertEqual(self.value("percepxion_exporter_up"), 1)
+        self.assertEqual(self.value("percepxion_port_attached", device_id=A, port="1"), 1)
+        self.assertEqual(self.value("percepxion_port_attached", device_id=B, port="1"), 0)
+        self.assertEqual(
+            self.value("percepxion_port_state", device_id=A, port="1", state="Managed"), 1
+        )
+        self.assertEqual(client.logins, logins)
+
+    def test_no_snapshot_reports_down(self):
+        self.assertEqual(self.value("percepxion_exporter_up"), 0)
+
+    def test_failed_watch_counts_an_error_and_keeps_the_last_read(self):
+        self.watch(watched())
+        failing = watched()
+        failing.search_error = PercepxionUnavailable("POST /v3/port/search returned HTTP 500")
+        with (
+            mock.patch(f"{MODULE}.app_settings.load", return_value=cfg(RULES)),
+            mock.patch(f"{MODULE}.PercepxionClient", return_value=failing),
+        ):
+            create_job_result_and_run_job(MODULE, "PercepxionChangeWatch")
+        self.assertEqual(self.value("percepxion_exporter_errors", stage="port_search"), 1)
+        self.assertIsNotNone(self.value("percepxion_device_up", device_id=A))
+
+    def test_open_drift_is_a_metric(self):
+        from nautobot.dcim.models import ConsoleServerPort
+
+        self.watch(watched())
+        csp = ConsoleServerPort.objects.get(device__name="SLC-A", name="Port-01")
+        csp._custom_field_data["lx_drift"] = "disconnected"
+        csp.save()
+        self.assertEqual(
+            self.value("lantronix_cable_drift", device_id=A, port="1", kind="disconnected"), 1
+        )
+        csp._custom_field_data["lx_drift"] = None
+        csp.save()
+        self.assertIsNone(self.value("lantronix_cable_drift", device_id=A))
+
+
+class ChatSyncTests(_WatchWorld):
+    """Chat posts from real job runs. No network: the sender is patched."""
+
+    def setUp(self):
+        super().setUp()
+        from ..percepxion.chat import Target
+
+        self.posts = []
+        for patcher in (
+            mock.patch(
+                f"{MODULE}.chat_targets",
+                return_value=[Target("slack", "https://hooks.example.com/services/x")],
+            ),
+            mock.patch(
+                "nautobot_ssot_lantronix.percepxion.chat.requests_sender",
+                side_effect=lambda url, body: self.posts.append(body) or 200,
+            ),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def titles(self):
+        return [p["blocks"][0]["text"]["text"] for p in self.posts]
+
+    def sync(self, states, dryrun=False):
+        result = run("PercepxionDataSource", TwoUnits(states=states), dryrun=dryrun)
+        self.assertEqual(result.status, JobResultStatusChoices.STATUS_SUCCESS, result.traceback)
+
+    def test_detach_posts_once_and_no_change_posts_nothing(self):
+        self.sync({A: {1: state(1)}, B: {1: state(1)}})
+        self.assertEqual(self.posts, [])
+        self.sync({A: {1: state(1, attached=False)}, B: {1: state(1)}})
+        self.assertEqual(self.titles(), ["Device removed from port 1"])
+        self.assertIn("via Nautobot", self.posts[0]["blocks"][2]["elements"][0]["text"])
+
+    def test_a_dry_run_posts_nothing(self):
+        self.sync({A: {1: state(1, attached=False)}, B: {1: state(1)}}, dryrun=True)
+        self.assertEqual(self.posts, [])
+
+
+class ChatTargetsTests(TestCase):
+    def test_webhook_url_from_a_nautobot_secret(self):
+        from nautobot.extras.models import Secret
+
+        from ..jobs import chat_targets
+
+        Secret.objects.create(
+            name="Chat hook", provider="environment-variable", parameters={"variable": "LX_HOOK"}
+        )
+        hooks = [{"format": "teams", "secret": "Chat hook"}]
+        conf = {"nautobot_ssot_lantronix": {"chat_webhooks": hooks}}
+        with (
+            mock.patch.dict("os.environ", {"LX_HOOK": "https://hooks.example.com/abc"}),
+            mock.patch.object(settings, "PLUGINS_CONFIG", conf),
+        ):
+            (target,) = chat_targets()
+        self.assertEqual((target.format, target.url), ("teams", "https://hooks.example.com/abc"))
+
+    def test_a_missing_secret_turns_chat_off_without_naming_a_url(self):
+        from ..jobs import chat_targets
+
+        logger = mock.Mock()
+        hooks = [{"format": "slack", "secret": "nope"}]
+        conf = {"nautobot_ssot_lantronix": {"chat_webhooks": hooks}}
+        with mock.patch.object(settings, "PLUGINS_CONFIG", conf):
+            self.assertEqual(chat_targets(logger), [])
+        self.assertIn("no Secret by that name", logger.error.call_args.args[0])
 
 
 class RequestSyncTests(TestCase):

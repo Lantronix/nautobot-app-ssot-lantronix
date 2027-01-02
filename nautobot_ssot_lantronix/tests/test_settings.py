@@ -128,3 +128,16 @@ def test_bad_webhook_secrets_are_refused_without_their_value(raw):
     with pytest.raises(ConfigError) as exc:
         load({"webhook_secrets": raw}, ENV)
     assert "webhook_secrets" in str(exc.value) and "short" not in str(exc.value)
+
+
+def test_taa_models_is_off_by_default_and_app_settings_win():
+    assert load({}, ENV).taa_models is False
+    assert load({}, {**ENV, "PERCEPXION_TAA_MODELS": "true"}).taa_models is True
+    assert load({"taa_models": False}, {**ENV, "PERCEPXION_TAA_MODELS": "true"}).taa_models is False
+
+
+def test_model_rules_take_slc9000_and_slc8000_types():
+    rules = {"SLC9016|16|0": "lantronix-slc9016-16e", "SLC8032|32|0": "lantronix-slc80322201g"}
+    assert load({"model_rules": rules}, ENV).model_rules[("SLC8032", 32, 0)].endswith("2201g")
+    with pytest.raises(ConfigError, match="not a Lantronix SLC type"):
+        load({"model_rules": {"EMG851101|8|0": "lantronix-emg851110s"}}, ENV)

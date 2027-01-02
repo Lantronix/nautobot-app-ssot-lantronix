@@ -10,10 +10,16 @@ from .constants import (
     CF_FIRMWARE,
     CF_MGMT_IP,
     CF_NO_SIGNAL_SINCE,
+    CF_SLC_CHECK,
+    DRIFT_CF_LABELS,
     MANUFACTURER,
     NETWORK_DRIVER,
     PLATFORM_NAME,
     PORT_CF_LABELS,
+    PX_DRIFT_CF_LABELS,
+    SLC_CHECK_GROUP,
+    SLC_CHECK_RESULT_CF,
+    SLC_CHECK_SETTINGS_CF,
     SSH_PORT_OFF,
 )
 
@@ -56,9 +62,25 @@ def ensure_objects(config, logger) -> None:
             else CustomFieldTypeChoices.TYPE_TEXT
         )
         fields.append((key, label, cf_type, port_ct))
+    for key, label in {**DRIFT_CF_LABELS, **PX_DRIFT_CF_LABELS}.items():
+        fields.append((key, label, CustomFieldTypeChoices.TYPE_TEXT, port_ct))
+    grouping = {}
+    for key, label in {**SLC_CHECK_SETTINGS_CF, **SLC_CHECK_RESULT_CF}.items():
+        cf_type = (
+            CustomFieldTypeChoices.TYPE_BOOLEAN
+            if key == CF_SLC_CHECK
+            else CustomFieldTypeChoices.TYPE_TEXT
+        )
+        fields.append((key, label, cf_type, device_ct))
+        grouping[key] = SLC_CHECK_GROUP
     for key, label, cf_type, ct in fields:
         cf, created = CustomField.objects.get_or_create(
-            key=key, defaults={"label": label, "type": cf_type, "grouping": "Lantronix"}
+            key=key,
+            defaults={
+                "label": label,
+                "type": cf_type,
+                "grouping": grouping.get(key, "Lantronix"),
+            },
         )
         cf.content_types.add(ct)
         if key == CF_MGMT_IP and cf.validation_regex != IPV4_RE:

@@ -11,7 +11,7 @@ import ipaddress
 
 from nautobot.apps.ui import TemplateExtension
 
-from .constants import CF_DEVICE_ID, CF_MGMT_IP, PORT_CF
+from .constants import CF_DEVICE_ID, CF_MGMT_IP, CF_SLC_CHECK, PORT_CF
 from .coverage.core import port_number
 from .coverage.orm import nautobot_ssh_base_port, synced_ssh_port
 from .sanitize import host_ip
@@ -96,6 +96,57 @@ def served_ports(user, device) -> list[dict]:
     return rows
 
 
+def pin_button(user, device) -> dict | None:
+    """Link to pin the certificate the SLC check last saw offered, for users who may add or
+    change SLC certificate pins. The values come only from the check's own record of the offer
+    (``SlcCertificateOffer``), never from fields a device editor can write. The form opens
+    filled in; nothing is saved until it's sent."""
+    from urllib.parse import urlencode
+
+    from django.urls import reverse
+    from nautobot.extras.models import SecretsGroup
+
+    from .models import SlcCertificatePin, configured_groups
+    from .slc_checks import offer_for, pin_for
+
+    if not (device.cf or {}).get(CF_SLC_CHECK):
+        return None
+    offer = offer_for(device)
+    if offer is None:
+        return None
+    cert = slccheck_display(offer.cert_sha256)
+    existing = pin_for(device)
+    if existing is None:
+        if not user.has_perm("nautobot_ssot_lantronix.add_slccertificatepin"):
+            return None
+        url = reverse("plugins:nautobot_ssot_lantronix:slccertificatepin_add")
+        query = {"device": device.pk, "cert_sha256": cert, "address": offer.address}
+        groups = SecretsGroup.objects.restrict(user, "view").filter(name__in=configured_groups())
+        if len(groups) == 1:
+            query["secrets_group"] = groups[0].pk
+    else:
+        allowed = SlcCertificatePin.objects.restrict(user, "change").filter(pk=existing.pk)
+        if not allowed.exists():
+            return None
+        url = reverse(
+            "plugins:nautobot_ssot_lantronix:slccertificatepin_edit", kwargs={"pk": existing.pk}
+        )
+        query = {"cert_sha256": cert, "address": offer.address}
+    return {
+        "url": f"{url}?{urlencode(query)}",
+        "cert": cert,
+        "host": offer.address,
+        "seen": offer.seen,
+        "replaces": existing is not None,
+    }
+
+
+def slccheck_display(pin: str) -> str:
+    from .percepxion.slccheck import pin_display
+
+    return pin_display(pin)
+
+
 class DeviceConsole(TemplateExtension):
     """Open console on device pages. ``buttons`` and ``right_page`` are the hooks that work
     across the Nautobot versions the app supports."""
@@ -107,12 +158,14 @@ class DeviceConsole(TemplateExtension):
 
     def buttons(self):
         user = self._user()
-        paths = device_console_paths(user, self.context["object"]) if user else []
-        if not paths:
+        device = self.context["object"]
+        paths = device_console_paths(user, device) if user else []
+        pin = pin_button(user, device) if user else None
+        if not paths and not pin:
             return ""
         return self.render(
             TEMPLATES + "device_console_buttons.html",
-            extra_context={"paths": paths, "several": len(paths) > 1},
+            extra_context={"paths": paths, "several": len(paths) > 1, "pin": pin},
         )
 
     def right_page(self):
@@ -120,10 +173,22 @@ class DeviceConsole(TemplateExtension):
         device = self.context["object"]
         if not user or not (device.cf or {}).get(CF_DEVICE_ID):
             return ""
+        html = ""
+        if (device.cf or {}).get(CF_SLC_CHECK):
+            from .slc_checks import offer_for, pin_for
+
+            offer = offer_for(device)
+            if offer is not None:
+                html += self.render(
+                    TEMPLATES + "slc_certificate_offer.html",
+                    extra_context={"offer": offer, "pinned": pin_for(device)},
+                )
         rows = served_ports(user, device)
-        if not rows:
-            return ""
-        return self.render(TEMPLATES + "console_ports_in_use.html", extra_context={"rows": rows})
+        if rows:
+            html += self.render(
+                TEMPLATES + "console_ports_in_use.html", extra_context={"rows": rows}
+            )
+        return html
 
 
 template_extensions = [DeviceConsole]

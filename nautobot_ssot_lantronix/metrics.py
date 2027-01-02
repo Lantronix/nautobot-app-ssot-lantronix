@@ -1,7 +1,8 @@
 """Prometheus metrics for Nautobot's ``/metrics/`` endpoint, from what the change watch stored.
 
 A scrape never calls Percepxion. Nautobot serves app metrics on its own ``/metrics/`` URL,
-behind a login only when ``METRICS_AUTHENTICATED`` is on.
+behind a login only when ``METRICS_AUTHENTICATED`` is on. Without it, anything that names a
+console server or an attached device is left out, unless ``metrics_without_login`` allows it.
 """
 
 from __future__ import annotations
@@ -19,6 +20,14 @@ def _settings() -> dict:
     from django.conf import settings
 
     return settings.PLUGINS_CONFIG.get("nautobot_ssot_lantronix", {}) or {}
+
+
+def _may_name_devices(config: dict) -> bool:
+    from django.conf import settings
+
+    return bool(getattr(settings, "METRICS_AUTHENTICATED", False)) or (
+        config.get("metrics_without_login") is True
+    )
 
 
 def _stale_seconds(raw) -> float:
@@ -96,7 +105,7 @@ def _slc_checks(names: dict[str, str]):
         device_id = cf.get(CF_DEVICE_ID) or ""
         try:
             last = datetime.fromisoformat(cf.get("lx_slc_last_read")).timestamp()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError, OSError):
             last = None
         out.append(
             SlcCheck(
@@ -124,17 +133,20 @@ def metric_lantronix():
         device_id: d.get("name") or device_id
         for device_id, d in ((snap or {}).get("devices") or {}).items()
     }
+    named = _may_name_devices(config)
     targets = config.get("firmware_targets")
     fams = families(
         [(snap, _stale_seconds(config.get("metrics_stale_minutes")))],
-        _drift(names),
+        _drift(names) if named else [],
         now=time.time(),
         version=__version__,
         firmware_targets=targets if isinstance(targets, dict) else {},
-        percepxion_drift=_percepxion_drift(names),
-        slc_checks=_slc_checks(names),
+        percepxion_drift=_percepxion_drift(names) if named else [],
+        slc_checks=_slc_checks(names) if named else [],
     )
     for f in fams:
+        if not named and not f.name.startswith("percepxion_exporter_"):
+            continue
         cls = CounterMetricFamily if f.kind == "counter" else GaugeMetricFamily
         family = cls(f.name, f.help, labels=list(f.labels))
         for values, value in f.samples:

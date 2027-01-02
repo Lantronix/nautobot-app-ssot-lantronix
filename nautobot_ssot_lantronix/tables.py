@@ -13,9 +13,10 @@ class SlcCertificatePinTable(BaseTable):
     device = tables.Column(linkify=True)
     display_pin = tables.Column(verbose_name="Certificate SHA-256", orderable=False)
     address = tables.Column(linkify=lambda record: record.get_absolute_url())
+    secrets_group = tables.Column(linkify=True)
     actions = ButtonsColumn(SlcCertificatePin)
 
     class Meta(BaseTable.Meta):
         model = SlcCertificatePin
-        fields = ("pk", "device", "address", "display_pin", "actions")
+        fields = ("pk", "device", "address", "display_pin", "secrets_group", "actions")
         default_columns = fields

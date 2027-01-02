@@ -7,15 +7,14 @@ interval: one login, one port read, one logout (``percepxion.slccheck``). Its po
 are compared with the port search the watch just made, and a difference seen on two checks in a
 row sets the port's Percepxion drift fields, with a note on the SLC.
 
-The login is the device's own Secrets Group: access type REST, secret types Username and
-Password. Nothing about it is stored by the app.
+The login is the Secrets Group named in the SLC's certificate pin: access type REST, secret types
+Username and Password. Nothing about it is stored by the app.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timedelta
-from functools import partial
+from datetime import UTC, datetime, timedelta
 
 from django.core.cache import cache
 
@@ -30,7 +29,7 @@ from .constants import (
     SLC_CHECK_RESULT_CF,
 )
 from .percepxion import slccheck
-from .percepxion.chat import drift_event, port_number, short_duration
+from .percepxion.chat import drift_event, markdown_esc, port_number, short_duration
 from .sanitize import clean_text
 
 DEFAULT_INTERVAL = 15  # minutes
@@ -97,18 +96,18 @@ def same_address(a: str, b: str) -> bool:
         return False
 
 
-def login_for(device, allowed_groups=()) -> tuple[str, str, float | None]:
-    """Username, password and when the password Secret last changed, from the device's Secrets
-    Group. Only groups named in ``slc_check_secrets_groups`` are used: anyone who can edit a
-    device can assign it a group, and the check sends that group's login to the device's
-    address, so the administrator decides which logins the check may send.
-    Raises SlcError("no_login")."""
+def login_for(device, group, allowed_groups=()) -> tuple[str, str, float | None]:
+    """Username, password and when the password Secret last changed, from ``group``, the Secrets
+    Group of the SLC's certificate pin. The device's own Secrets Group isn't used: anyone who can
+    edit a device can change it, and could have another site's login sent to an SLC of theirs.
+    Only groups named in ``slc_check_secrets_groups`` are used, so the administrator decides
+    which logins the check may send at all. Raises SlcError("no_login")."""
     from nautobot.extras.choices import SecretsGroupAccessTypeChoices, SecretsGroupSecretTypeChoices
 
-    group = device.secrets_group
     if group is None:
         raise slccheck.SlcError(
-            "no_login", "Assign a Secrets Group with a REST username and password to this SLC"
+            "no_login",
+            "Choose a Secrets Group with a REST username and password in the SLC's certificate pin",
         )
     if group.name not in allowed_groups:
         raise slccheck.SlcError(
@@ -220,7 +219,7 @@ def run(
         Device.objects.filter(
             device_type__manufacturer__name=MANUFACTURER,
             **{f"_custom_field_data__{CF_DEVICE_ID}__isnull": False},
-        ).select_related("primary_ip4", "primary_ip6", "secrets_group", "lx_slc_pin")
+        ).select_related("primary_ip4", "primary_ip6", "lx_slc_pin__secrets_group")
     )
     events: list = []
     on = [d for d in slcs if (d._custom_field_data or {}).get(CF_SLC_CHECK) is True]
@@ -229,7 +228,7 @@ def run(
     _clear_offers(off)
     due = []
     for d in on:
-        checked = _when((d._custom_field_data or {}).get("lx_slc_checked"))
+        checked = _when((d._custom_field_data or {}).get("lx_slc_checked"), now)
         if checked is None or now - checked >= timedelta(minutes=interval):
             due.append(d)
     status_of = {p.device_id: p.status for p in devices}
@@ -268,21 +267,23 @@ def run(
         if not pin or not same_address(pin_obj.address, host):
             # No pin, or the device's address isn't the pin's: whoever changed the address may
             # hold the new one. Read only the certificate offered there; no login is sent.
-            jobs[("offer", d.pk)] = partial(offered, host, networks=networks)
+            jobs[("offer", d.pk)] = slccheck.job(offered, host, networks=networks)
             continue
         try:
-            logins[d.pk] = login_for(d, groups)
+            logins[d.pk] = login_for(d, pin_obj.secrets_group, groups)
         except slccheck.SlcError as exc:
             _record(d, now, check_status=exc.status, check_detail=str(exc))
             continue
         username, password, _ = logins[d.pk]
-        jobs[("read", d.pk)] = partial(reader, host, pin, username, password, networks=networks)
+        jobs[("read", d.pk)] = slccheck.job(
+            reader, host, pin, username, password, networks=networks
+        )
     results = slccheck.read_many(jobs)
     mismatched = {}
     for d in due:
         r = results.get(("read", d.pk))
         if isinstance(r, slccheck.SlcError) and r.status == "pin_mismatch":
-            mismatched[("offer", d.pk)] = partial(offered, address(d), networks=networks)
+            mismatched[("offer", d.pk)] = slccheck.job(offered, address(d), networks=networks)
     results.update(slccheck.read_many(mismatched))
 
     for d in due:
@@ -311,7 +312,9 @@ def run(
             else:
                 status = "awaiting_pin"
                 detail = (
-                    "Compare the offered certificate with the SLC's own, then add an SLC "
+                    slccheck.FACTORY_MESSAGE
+                    if offered_pin in slccheck.FACTORY_PINS
+                    else "Compare the offered certificate with the SLC's own, then add an SLC "
                     "certificate pin for it"
                 )
             _record(d, now, check_status=status, check_detail=detail)
@@ -351,19 +354,24 @@ def run(
         )
         _offer(d, "", host, now)
         logger.info(
-            f"SLC check {d.name}: signed in as {logins[d.pk][0]}, read {len(read.ports)} ports, "
-            f"signed out ({read.seconds} s)"
+            f"SLC check {d.name}: signed in with {pin_for(d).secrets_group.name}, "
+            f"read {len(read.ports)} ports, signed out ({read.seconds} s)"
         )
         for w in warnings:
             logger.warning(f"SLC check {d.name}: {w}")
     return events, counts
 
 
-def _when(value):
+def _when(value, now):
+    """A time this app stored in a custom field, or None. A device editor can write the field too:
+    a time without a zone is read as UTC, and one still to come isn't ours."""
     try:
-        return datetime.fromisoformat(value)
+        when = datetime.fromisoformat(value)
     except (TypeError, ValueError):
         return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return when if when <= now else None
 
 
 def _ports(device):
@@ -387,7 +395,7 @@ def _event(device, number, is_open, cf, lasted, now):
 
 
 def _lasted(since, now) -> str:
-    start = _when(since)
+    start = _when(since, now)
     return short_duration(now - start) if start else "an unknown time"
 
 
@@ -471,7 +479,7 @@ def _save(device, ports, notes, logger, user) -> None:
         for csp in ports:
             csp.validated_save()
         if notes:
-            body = "\n".join(f"- {line}" for line in notes)
+            body = "\n".join(f"- {markdown_esc(line)}" for line in notes)
             Note.objects.create(
                 assigned_object=device, user=user, note=f"{PX_DRIFT_NOTE_PREFIX}:\n\n{body}"
             )

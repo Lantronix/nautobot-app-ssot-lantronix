@@ -34,7 +34,7 @@ from .percepxion.cabling import (
     Target,
     plan_cables,
 )
-from .percepxion.chat import drift_event, port_number, short_duration
+from .percepxion.chat import drift_event, markdown_esc, port_number, short_duration
 
 TAG = "lantronix-discovered"
 TAG_DESCRIPTION = "Console cable created from what a Lantronix SLC reports on the port"
@@ -323,7 +323,7 @@ def _write(plan: CablePlan, snap: Snapshot, user) -> None:
         )
 
     for device in Device.objects.filter(pk__in=list(notes)):
-        lines = "\n".join(f"- {line}" for line in notes[device.pk])
+        lines = "\n".join(f"- {markdown_esc(line)}" for line in notes[device.pk])
         Note.objects.create(assigned_object=device, user=user, note=f"Lantronix SSoT:\n\n{lines}")
 
 
@@ -446,7 +446,7 @@ def record_drift(source, logger, dryrun: bool, user=None, now=None, events=None)
         for csp in {c.pk: c for c in changed}.values():
             csp.validated_save()
         for slc in Device.objects.filter(pk__in=list(notes)):
-            body = "\n".join(f"- {line}" for line in notes[slc.pk])
+            body = "\n".join(f"- {markdown_esc(line)}" for line in notes[slc.pk])
             Note.objects.create(
                 assigned_object=slc, user=user, note=f"{DRIFT_NOTE_PREFIX}:\n\n{body}"
             )

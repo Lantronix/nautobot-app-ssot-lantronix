@@ -19,6 +19,6 @@ class SlcCertificatePinSerializer(NautobotModelSerializer):
 
     def validate_cert_sha256(self, value):
         try:
-            return slccheck.normalize_pin(value)
+            return slccheck.check_pin(value)
         except ValueError as exc:
             raise serializers.ValidationError(str(exc)) from None

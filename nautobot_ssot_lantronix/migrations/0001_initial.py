@@ -14,7 +14,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ("dcim", "0001_initial_part_1"),
-        ("extras", "0001_initial_part_1"),
+        ("extras", "0016_secret"),
     ]
 
     operations = [
@@ -78,6 +78,15 @@ class Migration(migrations.Migration):
                         on_delete=django.db.models.deletion.CASCADE,
                         related_name="lx_slc_pin",
                         to="dcim.device",
+                    ),
+                ),
+                (
+                    "secrets_group",
+                    models.ForeignKey(
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="lx_slc_pins",
+                        to="extras.secretsgroup",
                     ),
                 ),
                 (

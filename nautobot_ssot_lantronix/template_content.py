@@ -104,8 +104,9 @@ def pin_button(user, device) -> dict | None:
     from urllib.parse import urlencode
 
     from django.urls import reverse
+    from nautobot.extras.models import SecretsGroup
 
-    from .models import SlcCertificatePin
+    from .models import SlcCertificatePin, configured_groups
     from .slc_checks import offer_for, pin_for
 
     if not (device.cf or {}).get(CF_SLC_CHECK):
@@ -120,6 +121,9 @@ def pin_button(user, device) -> dict | None:
             return None
         url = reverse("plugins:nautobot_ssot_lantronix:slccertificatepin_add")
         query = {"device": device.pk, "cert_sha256": cert, "address": offer.address}
+        groups = SecretsGroup.objects.restrict(user, "view").filter(name__in=configured_groups())
+        if len(groups) == 1:
+            query["secrets_group"] = groups[0].pk
     else:
         allowed = SlcCertificatePin.objects.restrict(user, "change").filter(pk=existing.pk)
         if not allowed.exists():
@@ -133,6 +137,7 @@ def pin_button(user, device) -> dict | None:
         "cert": cert,
         "host": offer.address,
         "seen": offer.seen,
+        "replaces": existing is not None,
     }
 
 
@@ -170,12 +175,13 @@ class DeviceConsole(TemplateExtension):
             return ""
         html = ""
         if (device.cf or {}).get(CF_SLC_CHECK):
-            from .slc_checks import offer_for
+            from .slc_checks import offer_for, pin_for
 
             offer = offer_for(device)
             if offer is not None:
                 html += self.render(
-                    TEMPLATES + "slc_certificate_offer.html", extra_context={"offer": offer}
+                    TEMPLATES + "slc_certificate_offer.html",
+                    extra_context={"offer": offer, "pinned": pin_for(device)},
                 )
         rows = served_ports(user, device)
         if rows:

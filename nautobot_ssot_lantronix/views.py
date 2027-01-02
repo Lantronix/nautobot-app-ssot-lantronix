@@ -17,7 +17,7 @@ from .tables import SlcCertificatePinTable
 
 
 class SlcCertificatePinUIViewSet(NautobotUIViewSet):
-    queryset = SlcCertificatePin.objects.select_related("device")
+    queryset = SlcCertificatePin.objects.select_related("device", "secrets_group")
     filterset_class = SlcCertificatePinFilterSet
     filterset_form_class = SlcCertificatePinFilterForm
     form_class = SlcCertificatePinForm
@@ -28,7 +28,7 @@ class SlcCertificatePinUIViewSet(NautobotUIViewSet):
             ObjectFieldsPanel(
                 section=SectionChoices.LEFT_HALF,
                 weight=100,
-                fields=["device", "address", "display_pin"],
+                fields=["device", "address", "display_pin", "secrets_group"],
                 value_transforms={},
             ),
         )

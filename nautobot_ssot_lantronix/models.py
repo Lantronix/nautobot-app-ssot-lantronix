@@ -1,10 +1,10 @@
 """SLC certificate pins for the direct SLC check.
 
 A pin is the only thing that lets the check send a login to an SLC: the certificate the SLC must
-offer and the one address the login may go to. It's its own object with its own permissions, so
-whoever may edit an SLC's device can turn the check on and change the device's address but can't
-redirect the login. Grant add and change on SLC certificate pins only to those who may decide
-where the check's login goes.
+offer, the one address the login may go to, and the Secrets Group that holds the login. It's its
+own object with its own permissions, so whoever may edit an SLC's device can turn the check on and
+change the device's address but can't redirect the login or choose another. Grant add and change
+on SLC certificate pins only to those who may decide where the check's login goes.
 
 The certificate an unpinned SLC offers is kept in ``SlcCertificateOffer``, written only by the
 check: it has no edit view or API, so a device editor can't plant a fingerprint for someone to pin.
@@ -23,6 +23,14 @@ from .constants import MANUFACTURER
 from .percepxion import slccheck
 
 _ANY = (ipaddress.ip_network("0.0.0.0/0"), ipaddress.ip_network("::/0"))
+
+
+def configured_groups() -> tuple[str, ...]:
+    """The Secrets Group names in ``slc_check_secrets_groups``."""
+    from .slc_checks import allowed_groups
+
+    config = settings.PLUGINS_CONFIG.get("nautobot_ssot_lantronix", {})
+    return allowed_groups(config.get("slc_check_secrets_groups"))
 
 
 def configured_networks():
@@ -53,6 +61,15 @@ class SlcCertificatePin(PrimaryModel):
         help_text="The only address the check sends this SLC's login to. When the device's "
         "address changes, the check sends no login until this matches it.",
     )
+    # Here, not on the device: whoever can edit a device can change its Secrets Group.
+    secrets_group = models.ForeignKey(
+        to="extras.SecretsGroup",
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="lx_slc_pins",
+        help_text="The login for this SLC: a group named in slc_check_secrets_groups, with a REST "
+        "username and password.",
+    )
 
     class Meta:
         ordering = ("device",)
@@ -77,7 +94,7 @@ class SlcCertificatePin(PrimaryModel):
         super().clean()
         errors = {}
         try:
-            self.cert_sha256 = slccheck.normalize_pin(self.cert_sha256)
+            self.cert_sha256 = slccheck.check_pin(self.cert_sha256)
         except ValueError as exc:
             errors["cert_sha256"] = str(exc)
         try:
@@ -86,6 +103,10 @@ class SlcCertificatePin(PrimaryModel):
             errors["address"] = str(exc)
         if self.device_id and self.device.device_type.manufacturer.name != MANUFACTURER:
             errors["device"] = f"Pins are for {MANUFACTURER} SLCs"
+        if self.secrets_group_id and self.secrets_group.name not in configured_groups():
+            errors["secrets_group"] = (
+                f"{self.secrets_group.name} isn't listed in slc_check_secrets_groups"
+            )
         if errors:
             raise ValidationError(errors)
 

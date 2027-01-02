@@ -36,6 +36,9 @@ class LantronixSSoTConfig(NautobotAppConfig):
         # watch's last read may get before percepxion_exporter_up reports 0.
         "firmware_targets": {},
         "metrics_stale_minutes": 15,
+        # True serves the metrics that name console servers and attached devices even where
+        # Nautobot's METRICS_AUTHENTICATED is off and /metrics/ needs no login.
+        "metrics_without_login": False,
         # Chat: [{"format": "slack" | "teams", "secret": "<Nautobot Secret name>"}]
         "chat_webhooks": [],
         # Direct SLC check: minutes between reads of each SLC with lx_slc_check on, the only

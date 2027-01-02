@@ -6,7 +6,7 @@ from dataclasses import replace
 from unittest import mock
 
 from ..percepxion.chat import Target
-from ..percepxion.slccheck import SlcError, SlcPort, SlcRead
+from ..percepxion.slccheck import FACTORY_PINS, SlcError, SlcPort, SlcRead
 from .test_event_sync import A, _WatchWorld, watched
 
 PIN = "ab" * 32
@@ -45,6 +45,7 @@ class _SlcWorld(_WatchWorld):
         for patcher in (
             mock.patch.dict(os.environ, {"LX_SLC_USER": "portcheck", "LX_SLC_PASS": "pw"}),
             mock.patch.object(settings, "PLUGINS_CONFIG", conf),
+            mock.patch.object(settings, "METRICS_AUTHENTICATED", True),
             mock.patch(f"{CHECKS}.read_ports", side_effect=self.read),
             mock.patch(
                 f"{CHECKS}.offered_fingerprint",
@@ -73,7 +74,7 @@ class _SlcWorld(_WatchWorld):
                 secrets_group=group, secret=secret, access_type=Access.TYPE_REST, secret_type=kind
             )
         self.slc = Device.objects.get(name="SLC-A")
-        self.slc.secrets_group = group
+        self.group = group
         self.slc._custom_field_data.update(lx_slc_check=True, lx_mgmt_ip="192.0.2.10")
         self.slc.validated_save()
         self.pin = self.make_pin(PIN)
@@ -83,7 +84,10 @@ class _SlcWorld(_WatchWorld):
         from ..slc_checks import address
 
         pin = SlcCertificatePin(
-            device=self.slc, cert_sha256=cert, address=host or address(self.slc)
+            device=self.slc,
+            cert_sha256=cert,
+            address=host or address(self.slc),
+            secrets_group=self.group,
         )
         pin.validated_save()
         return pin
@@ -264,6 +268,7 @@ class SlcCheckTests(_SlcWorld):
             (PIN, "127.0.0.1", "address"),
             (PIN, "198.51.100.7", "address"),  # outside slc_check_networks
             (PIN, "not-an-ip", "address"),
+            (next(iter(FACTORY_PINS)), None, "cert_sha256"),
         ):
             with self.subTest(cert=cert, host=host), self.assertRaises(ValidationError) as ctx:
                 self.make_pin(cert, host)
@@ -290,10 +295,45 @@ class SlcCheckTests(_SlcWorld):
         self.assertEqual((len(self.reads), self.cf("lx_slc_check_status")), (1, "no_address"))
 
     def test_no_secrets_group_means_no_read(self):
-        self.slc.secrets_group = None
+        # A group of the device's own changes nothing: its editors could pick another site's.
+        self.slc.secrets_group = self.group
         self.slc.validated_save()
+        self.pin.secrets_group = None
+        self.pin.save()
         self.check()
         self.assertEqual((self.reads, self.cf("lx_slc_check_status")), ([], "no_login"))
+
+    def test_the_login_is_the_pins_not_the_devices(self):
+        from nautobot.extras.models import SecretsGroup
+
+        other = SecretsGroup.objects.create(name="Another site")
+        self.app["slc_check_secrets_groups"].append("Another site")
+        self.slc.secrets_group = other
+        self.slc.validated_save()
+        self.check()
+        self.assertEqual([r[2:] for r in self.reads], [("portcheck", "pw")])
+
+    def test_dates_a_device_editor_wrote_dont_stop_the_checks(self):
+        from nautobot.dcim.models import Device
+
+        for value, reads in (("2000-01-01T00:00:00", 1), ("2999-01-01T00:00:00+00:00", 2)):
+            cf = dict(Device.objects.get(pk=self.slc.pk)._custom_field_data)
+            cf["lx_slc_checked"] = value
+            Device.objects.filter(pk=self.slc.pk).update(_custom_field_data=cf)
+            self.check(due=False)
+            self.assertEqual(len(self.reads), reads, value)
+
+    def test_a_hostname_cant_add_a_link_to_a_note(self):
+        from nautobot.core.templatetags.helpers import render_markdown
+        from nautobot.extras.models import Note
+
+        self.slc_ports = {1: SlcPort(1, "Managed", "[sign in](https://evil.example)")}
+        self.check()
+        self.check()
+        note = Note.objects.get(note__startswith="Lantronix SSoT, Percepxion drift")
+        html = str(render_markdown(note.note))
+        self.assertIn("evil.example", html)
+        self.assertNotIn("<a ", html)
 
     def test_percepxion_offline_skips_the_read(self):
         from nautobot.dcim.models import Device
@@ -329,6 +369,20 @@ class SlcCheckTests(_SlcWorld):
         )
         up = fams["lantronix_slc_check_up"].samples
         self.assertEqual([(s.labels["device_id"], s.value) for s in up], [(A, 1.0)])
+
+    def test_metrics_without_a_login_name_no_device(self):
+        from django.conf import settings
+
+        from ..metrics import metric_lantronix
+
+        self.slc_ports = {1: SlcPort(1, "Disconnected")}
+        self.check()
+        self.check()
+        with mock.patch.object(settings, "METRICS_AUTHENTICATED", False):
+            fams = list(metric_lantronix())
+            self.assertEqual({f.name[:20] for f in fams}, {"percepxion_exporter_"})
+            self.app["metrics_without_login"] = True
+            self.assertIn("percepxion_device_up", {f.name for f in metric_lantronix()})
 
 
 class SlcPinPermissionTests(_SlcWorld):
@@ -386,28 +440,47 @@ class SlcPinPermissionTests(_SlcWorld):
 
     def test_a_pin_admin_pins_in_the_colon_form_and_it_is_change_logged(self):
         from nautobot.dcim.models import Device
-        from nautobot.extras.models import ObjectChange
+        from nautobot.extras.models import ObjectChange, SecretsGroup
 
         from ..models import SlcCertificatePin
 
-        # Choosing the SLC needs view on devices, as for any related object in Nautobot.
+        # Choosing the SLC and the login needs view on them, as for any related object.
         auth = self.make_user(
-            "pinner", {SlcCertificatePin: ["view", "add", "change"], Device: ["view"]}
+            "pinner",
+            {
+                SlcCertificatePin: ["view", "add", "change"],
+                Device: ["view"],
+                SecretsGroup: ["view"],
+            },
         )
         self.pin.delete()
         colon = ":".join(["CD"] * 32)
-        body = {"device": str(self.slc.pk), "cert_sha256": colon, "address": "192.0.2.99"}
+        body = {
+            "device": str(self.slc.pk),
+            "cert_sha256": colon,
+            "address": "192.0.2.99",
+            "secrets_group": str(self.group.pk),
+        }
         r = self.client.post(self.URL, body, content_type="application/json", **auth)
         self.assertEqual(r.status_code, 201, r.content)
         listed = self.client.get(self.URL, **auth)
         self.assertEqual(listed.json()["count"], 1)
         pin = SlcCertificatePin.objects.get(device=self.slc)
         self.assertEqual((pin.cert_sha256, pin.address), (OFFERED, "192.0.2.99"))
+        self.assertEqual(pin.secrets_group, self.group)
         self.assertTrue(ObjectChange.objects.filter(changed_object_id=pin.pk))
         r = self.client.post(
             self.URL, {**body, "address": "127.0.0.1"}, content_type="application/json", **auth
         )
         self.assertEqual(r.status_code, 400)
+        SecretsGroup.objects.create(name="Core routers")
+        group = SecretsGroup.objects.get(name="Core routers")
+        pin.delete()
+        r = self.client.post(
+            self.URL, {**body, "secrets_group": str(group.pk)}, content_type="application/json"
+        )
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertIn("slc_check_secrets_groups", r.content.decode())
 
     def test_every_pin_page_renders(self):
         # The list page looks its filter set and forms up by module and name; a missing one is
@@ -431,3 +504,20 @@ class SlcPinPermissionTests(_SlcWorld):
         ):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_replacing_a_pin_shows_what_it_replaces(self):
+        from django.contrib.auth import get_user_model
+
+        self.read_error = SlcError("pin_mismatch", "The SLC's certificate doesn't match the pin")
+        self.check()
+        admin = get_user_model().objects.create(username="root", is_superuser=True, is_staff=True)
+        self.client.force_login(admin)
+        page = self.client.get(f"/dcim/devices/{self.slc.pk}/").content.decode()
+        self.assertIn("Replace pinned certificate", page)
+        self.assertIn(self.pin.display_pin, page)
+        edit = f"/plugins/ssot-lantronix/slc-certificate-pins/{self.pin.pk}/edit/"
+        new = ":".join(["CD"] * 32)
+        form = self.client.get(edit, {"cert_sha256": new, "address": "192.0.2.99"})
+        self.assertContains(form, f"Saving replaces the pinned certificate {self.pin.display_pin}")
+        self.assertContains(form, "the pinned address 192.0.2.10")
+        self.assertNotContains(self.client.get(edit), "Saving replaces")

@@ -278,9 +278,12 @@ class WatchMetricsTests(_WatchWorld):
     """The snapshot the change watch stores and the metrics Nautobot serves from it."""
 
     def families(self):
+        from django.conf import settings
+
         from ..metrics import metric_lantronix
 
-        return {f.name: f for f in metric_lantronix()}
+        with mock.patch.object(settings, "METRICS_AUTHENTICATED", True):
+            return {f.name: f for f in metric_lantronix()}
 
     def value(self, family, **labels):
         for sample in self.families()[family].samples:
